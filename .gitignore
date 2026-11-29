@@ -13,6 +13,7 @@ frontend/dist/
 build/
 dist/
 *.spec
+!installer/linux/rpm/*.spec
 
 # Local runtime config & IDE
 data/
