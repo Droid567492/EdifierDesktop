@@ -6,7 +6,7 @@ cd "$ROOT_DIR"
 
 PYTHON_BIN="${PYTHON:-python3}"
 APP_VERSION="$("${PYTHON_BIN}" -c "from backend.version import APP_VERSION; print(APP_VERSION)")"
-echo "==> Building Edifier Desktop Control v${APP_VERSION} for Linux (x86_64)"
+echo "==> Building Edifier Desktop v${APP_VERSION} for Linux (x86_64)"
 
 echo "[1/5] Building frontend bundle..."
 pushd frontend >/dev/null
@@ -122,7 +122,7 @@ cp "${HERE}/edifier-desktop.png" "${ICON_DIR}/edifier-desktop.png"
 cat > "${APPS_DIR}/edifier-desktop.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Edifier Desktop Control
+Name=Edifier Desktop
 Comment=Control Edifier M60 & M90 desktop speakers over Bluetooth LE and USB-C
 Exec=${APP_DIR}/edifier-desktop
 Icon=edifier-desktop
@@ -145,7 +145,7 @@ rm -rf "${HOME}/.local/share/edifier-desktop"
 rm -f "${HOME}/.local/bin/edifier-desktop"
 rm -f "${HOME}/.local/share/applications/edifier-desktop.desktop"
 rm -f "${HOME}/.local/share/icons/hicolor/256x256/apps/edifier-desktop.png"
-echo "Uninstalled Edifier Desktop Control."
+echo "Uninstalled Edifier Desktop."
 EOF
 chmod +x "${PORT_ROOT}/uninstall.sh"
 

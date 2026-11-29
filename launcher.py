@@ -1,4 +1,4 @@
-"""PyInstaller entry point for Edifier M60 / M90 Studio Control."""
+"""PyInstaller entry point for Edifier Desktop."""
 
 from backend.app import main
 

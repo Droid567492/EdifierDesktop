@@ -60,7 +60,7 @@ jobs:
           $proc = Start-Process -Wait -PassThru -FilePath $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"
           if ($proc.ExitCode -ne 0) { throw "Installer exited with code $($proc.ExitCode)" }
           $exe = Join-Path $env:LOCALAPPDATA "Programs\EdifierDesktop\EdifierDesktop.exe"
-          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Edifier Desktop Control\Edifier Desktop Control.lnk"
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Edifier Desktop\Edifier Desktop.lnk"
           if (-not (Test-Path $exe)) { throw "Missing installed exe: $exe" }
           if (-not (Test-Path $lnk)) { throw "Missing Start Menu shortcut: $lnk" }
 

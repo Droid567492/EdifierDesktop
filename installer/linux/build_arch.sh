@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a native Arch Linux package (.pkg.tar.zst) for Edifier Desktop Control.
+# Build a native Arch Linux package (.pkg.tar.zst) for Edifier Desktop.
 # Requires: python (+ backend/requirements.txt & pyinstaller), node/npm, base-devel (makepkg).
 set -euo pipefail
 
@@ -8,7 +8,7 @@ cd "$ROOT_DIR"
 
 PYTHON_BIN="${PYTHON:-python3}"
 APP_VERSION="$("${PYTHON_BIN}" -c "from backend.version import APP_VERSION; print(APP_VERSION)")"
-echo "==> Building Edifier Desktop Control v${APP_VERSION} Arch package (x86_64)"
+echo "==> Building Edifier Desktop v${APP_VERSION} Arch package (x86_64)"
 
 echo "[1/4] Building frontend bundle..."
 pushd frontend >/dev/null

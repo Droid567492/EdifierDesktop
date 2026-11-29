@@ -1,1 +1,1 @@
-"""Edifier Desktop Control backend package."""
+"""Edifier Desktop backend package."""

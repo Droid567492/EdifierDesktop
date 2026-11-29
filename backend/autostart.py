@@ -112,7 +112,7 @@ def set_autostart(enabled: bool) -> dict[str, Any]:
                 content = (
                     "[Desktop Entry]\n"
                     "Type=Application\n"
-                    "Name=Edifier Desktop Control\n"
+                    "Name=Edifier Desktop\n"
                     "Comment=Control Edifier M60 & M90 speakers over Bluetooth LE and USB-C\n"
                     f"Exec={cmd}\n"
                     "Icon=edifier-desktop\n"

@@ -1,4 +1,4 @@
-# RPM spec for Edifier Desktop Control (Fedora, RHEL/Alma/Rocky, openSUSE).
+# RPM spec for Edifier Desktop (Fedora, RHEL/Alma/Rocky, openSUSE).
 # Built from a pre-staged PyInstaller bundle by installer/linux/build_rpm.sh:
 #   rpmbuild -bb --define "app_version X.Y.Z" --define "stagedir /abs/path" ...
 

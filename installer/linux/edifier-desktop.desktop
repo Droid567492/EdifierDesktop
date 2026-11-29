@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Edifier Desktop Control
+Name=Edifier Desktop
 Comment=Control Edifier M60 & M90 desktop speakers over Bluetooth LE and USB-C
 Exec=/usr/bin/edifier-desktop
 Icon=edifier-desktop

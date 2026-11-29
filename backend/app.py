@@ -1,4 +1,4 @@
-"""Desktop launcher for Edifier M60 / M90 Control (FastAPI + App Window + System Tray)."""
+"""Desktop launcher for Edifier Desktop (FastAPI + App Window + System Tray)."""
 
 from __future__ import annotations
 
@@ -182,7 +182,7 @@ def _ensure_stdio_streams() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     _ensure_stdio_streams()
-    parser = argparse.ArgumentParser(description="Edifier M60 / M90 Desktop Control")
+    parser = argparse.ArgumentParser(description="Edifier Desktop")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18600)
     parser.add_argument("--no-browser", action="store_true")
@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
             return getattr(ctx.ble.state, "model", "m60")
 
         menu = pystray.Menu(
-            pystray.MenuItem("Open Edifier Desktop Control", lambda _i, _it: open_app_window(url), default=True),
+            pystray.MenuItem("Open Edifier Desktop", lambda _i, _it: open_app_window(url), default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 "Volume +1",
@@ -390,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         icon = pystray.Icon(
             "EdifierDesktop",
             _create_tray_image(),
-            "Edifier Desktop Control (M60 & M90)",
+            "Edifier Desktop",
             menu,
         )
         tray_icon_holder.append(icon)

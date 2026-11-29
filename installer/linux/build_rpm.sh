@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a native .rpm (Fedora, RHEL/Alma/Rocky, openSUSE) for Edifier Desktop Control.
+# Build a native .rpm (Fedora, RHEL/Alma/Rocky, openSUSE) for Edifier Desktop.
 # Requires: python3 (+ backend/requirements.txt & pyinstaller), node/npm, rpm-build.
 set -euo pipefail
 
@@ -8,7 +8,7 @@ cd "$ROOT_DIR"
 
 PYTHON_BIN="${PYTHON:-python3}"
 APP_VERSION="$("${PYTHON_BIN}" -c "from backend.version import APP_VERSION; print(APP_VERSION)")"
-echo "==> Building Edifier Desktop Control v${APP_VERSION} RPM (x86_64)"
+echo "==> Building Edifier Desktop v${APP_VERSION} RPM (x86_64)"
 
 echo "[1/4] Building frontend bundle..."
 pushd frontend >/dev/null

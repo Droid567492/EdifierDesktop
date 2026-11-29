@@ -1,4 +1,4 @@
-# Edifier M60 / M90 Desktop Control
+# Edifier Desktop
 
 > **AI Disclaimer:** This project was built using AI assistance. It is an unofficial community tool for the **Edifier M60** and **Edifier M90** speakers, is not affiliated with or endorsed by Edifier, and is provided as-is without warranty.
 
@@ -35,7 +35,7 @@ A cross-platform (**Windows & Linux**) desktop application to control your **Edi
 - **Auto-Update & Repo Move Detection**:
   - **Check for Updates** is **ON by default** inside the **3-dot menu** (`⋮`) and checks GitHub Releases automatically on startup.
   - If an update is available, click **Update Now** to download and install it automatically.
-  - If the GitHub repository changes name or cannot be found (`301` / `404`), the app alerts you and recommends looking up **Edifier M60 / M90 Desktop Control** on GitHub so you don't mistake a renamed repo for a broken updater.
+  - If the GitHub repository changes name or cannot be found (`301` / `404`), the app alerts you and recommends looking up **Edifier Desktop** on GitHub so you don't mistake a renamed repo for a broken updater.
 - **Universal "Don't show again" Alerts**:
   - Every alert banner and confirmation modal includes a **Don't show again** option (and you can restore hidden alerts anytime from the **3-dot menu**).
 - **System Tray, Matching Taskbar Icon & Start at Login**:

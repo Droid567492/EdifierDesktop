@@ -92,13 +92,13 @@ const INITIAL_SETTINGS: AppSettings = {
   lock_usb_volume_on_sync: true,
   auto_check_updates: true,
   dismissed_alerts: [],
-  app_version: '1.3.0',
+  app_version: '1.3.1',
   platform: 'win32',
 }
 
 const INITIAL_UPDATE: UpdateState = {
   status: 'idle',
-  current_version: '1.3.0',
+  current_version: '1.3.1',
   latest_version: null,
   release_url: null,
   release_notes: null,
@@ -108,7 +108,7 @@ const INITIAL_UPDATE: UpdateState = {
   install_mode: 'source',
   message: null,
   repo_url: 'https://github.com/Droid567492/EdifierDesktop',
-  repo_search_url: 'https://github.com/search?q=Edifier+M60+M90+Desktop+Control&type=repositories',
+  repo_search_url: 'https://github.com/search?q=Edifier+Desktop&type=repositories',
   checked_at: null,
 }
 
@@ -636,7 +636,7 @@ export default function App() {
 
       <footer className="app-footer">
         <span>
-          <strong className="mono">v{settings.app_version ?? '1.3.0'}</strong> •{' '}
+          <strong className="mono">v{settings.app_version ?? '1.3.1'}</strong> •{' '}
           <a href={updateState.repo_url} target="_blank" rel="noreferrer">
             GitHub Repository
           </a>

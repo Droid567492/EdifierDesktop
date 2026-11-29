@@ -1,4 +1,4 @@
-"""FastAPI REST + WebSocket server for Edifier M60 / M90 Desktop Control."""
+"""FastAPI REST + WebSocket server for Edifier Desktop."""
 
 from __future__ import annotations
 
@@ -307,7 +307,7 @@ def create_app(
                 ctx.hotkeys.stop()
             await ctx.ble.disconnect()
 
-    app = FastAPI(title="Edifier M60 / M90 Desktop Control", lifespan=lifespan)
+    app = FastAPI(title="Edifier Desktop", lifespan=lifespan)
     app.state.ctx = ctx
 
     def _raise_http(exc: Exception) -> None:
@@ -686,8 +686,8 @@ def create_app(
     @app.get("/manifest.webmanifest", include_in_schema=False)
     async def serve_manifest() -> dict[str, Any]:
         return {
-            "name": "Edifier M60 / M90 Studio Control",
-            "short_name": "Edifier M60 / M90",
+            "name": "Edifier Desktop",
+            "short_name": "Edifier Desktop",
             "start_url": "/",
             "display": "standalone",
             "background_color": "#0c0e13",
