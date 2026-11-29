@@ -4,6 +4,14 @@
 
 A cross-platform (**Windows & Linux**) desktop application to control your **Edifier M60** and **Edifier M90** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
 
+## Screenshots
+
+### Edifier M60 View (0–16 Volume, 3 Inputs, 6-Band EQ & Smart Light)
+![Edifier Desktop — M60 View](docs/screenshots/edifier-m60-view.png)
+
+### Edifier M90 View (0–50 Volume, 5 Inputs, 9-Band EQ, Sub Out & Power Controls)
+![Edifier Desktop — M90 View](docs/screenshots/edifier-m90-view.png)
+
 ## Features
 
 - **Full Edifier M60 & M90 BLE Control Protocol** (auto-detected via GATT service UUID `4809f601-...` for M60 or `48094503-...` for M90):
