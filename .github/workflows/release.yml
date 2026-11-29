@@ -55,6 +55,11 @@ jobs:
       - name: Smoke-test Windows installer and Start Menu shortcuts
         shell: pwsh
         run: |
+          # Pre-seed a broken legacy v1.2.0 uninstall registry entry to verify UsePreviousAppDir=no / UsePreviousGroup=no
+          $legacyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8D6D7A38-6A2F-4E9C-A7F1-5B90A7D30600}_is1'
+          New-Item -Path $legacyKey -Force | Out-Null
+          New-ItemProperty -Path $legacyKey -Name 'Inno Setup: Icon Group' -Value 'Edifier M60 / M90 Studio Control' -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $legacyKey -Name 'Inno Setup: App Path' -Value (Join-Path $env:LOCALAPPDATA 'Programs\EdifierM60Control') -PropertyType String -Force | Out-Null
           $setup = Get-Item "dist\EdifierDesktop-v*-win64-setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "Setup installer not found" }
           $proc = Start-Process -Wait -PassThru -FilePath $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"

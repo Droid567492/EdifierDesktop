@@ -649,10 +649,10 @@ def create_app(
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
         await ws.accept()
-        ctx.ws_clients.add(ws)
         try:
             snapshot = await ctx.full_snapshot()
             await ws.send_json({"type": "snapshot", "data": snapshot})
+            ctx.ws_clients.add(ws)
             while True:
                 # Keepalive / ignore ping frames
                 await ws.receive_text()

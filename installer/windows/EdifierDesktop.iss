@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.1"
+  #define MyAppVersion "1.3.2"
 #endif
 
 [Setup]
@@ -13,6 +13,7 @@ AppUpdatesURL=https://github.com/Droid567492/EdifierDesktop/releases
 DefaultDirName={autopf}\EdifierDesktop
 UsePreviousAppDir=no
 DefaultGroupName=Edifier Desktop
+UsePreviousGroup=no
 DisableProgramGroupPage=yes
 LicenseFile=..\..\LICENSE
 OutputDir=..\..\dist
@@ -36,6 +37,10 @@ Name: "autostart"; Description: "Start with Windows (quietly in the system tray)
 
 [Files]
 Source: "..\..\dist\EdifierDesktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: filesandordirs; Name: "{autoprograms}\Edifier M60 Studio Control"
+Type: filesandordirs; Name: "{autoprograms}\Edifier Desktop Control"
 
 [Icons]
 Name: "{group}\Edifier Desktop"; Filename: "{app}\EdifierDesktop.exe"
