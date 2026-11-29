@@ -24,27 +24,39 @@ def test_version_parsing_and_comparison() -> None:
 
 def test_asset_selection_windows_and_linux() -> None:
     assets = [
-        {"name": "EdifierM60Control-v1.2.0-win64-setup.exe", "browser_download_url": "u1"},
-        {"name": "EdifierM60Control-v1.2.0-win64-portable.exe", "browser_download_url": "u2"},
-        {"name": "edifier-m60-control_1.2.0_amd64.deb", "browser_download_url": "u3"},
-        {"name": "edifier-m60-control-1.2.0-1-x86_64.pkg.tar.zst", "browser_download_url": "u6"},
-        {"name": "edifier-m60-control-v1.2.0-linux-x86_64.tar.gz", "browser_download_url": "u4"},
-        {"name": "edifier-m60-control-1.2.0-1.x86_64.rpm", "browser_download_url": "u5"},
+        {"name": "EdifierDesktop-v1.3.0-win64-setup.exe", "browser_download_url": "u1"},
+        {"name": "EdifierDesktop-v1.3.0-win64-portable.exe", "browser_download_url": "u2"},
+        {"name": "edifier-desktop_1.3.0_amd64.deb", "browser_download_url": "u3"},
+        {"name": "edifier-desktop-1.3.0-1-x86_64.pkg.tar.zst", "browser_download_url": "u6"},
+        {"name": "edifier-desktop-v1.3.0-linux-x86_64.tar.gz", "browser_download_url": "u4"},
+        {"name": "edifier-desktop-1.3.0-1.x86_64.rpm", "browser_download_url": "u5"},
     ]
 
     assert select_release_asset(assets, "win32", "windows_installer")["name"].endswith("setup.exe")
     assert select_release_asset(assets, "win32", "windows_portable")["name"].endswith("portable.exe")
-    assert select_release_asset(assets, "linux", "linux_deb")["name"] == "edifier-m60-control_1.2.0_amd64.deb"
-    assert select_release_asset(assets, "linux", "linux_rpm")["name"] == "edifier-m60-control-1.2.0-1.x86_64.rpm"
+    assert select_release_asset(assets, "linux", "linux_deb")["name"] == "edifier-desktop_1.3.0_amd64.deb"
+    assert select_release_asset(assets, "linux", "linux_rpm")["name"] == "edifier-desktop-1.3.0-1.x86_64.rpm"
     assert (
         select_release_asset(assets, "linux", "linux_arch")["name"]
-        == "edifier-m60-control-1.2.0-1-x86_64.pkg.tar.zst"
+        == "edifier-desktop-1.3.0-1-x86_64.pkg.tar.zst"
     )
     # Portable must never pick the Arch .pkg.tar.zst even though it contains ".tar."
     assert (
         select_release_asset(assets, "linux", "linux_portable")["name"]
-        == "edifier-m60-control-v1.2.0-linux-x86_64.tar.gz"
+        == "edifier-desktop-v1.3.0-linux-x86_64.tar.gz"
     )
+
+    # Legacy filenames from <= v1.2.0 still match cleanly
+    legacy_assets = [
+        {"name": "EdifierM60Control-v1.2.0-win64-setup.exe", "browser_download_url": "l1"},
+        {"name": "EdifierM60Control-v1.2.0-win64-portable.exe", "browser_download_url": "l2"},
+        {"name": "edifier-m60-control_1.2.0_amd64.deb", "browser_download_url": "l3"},
+        {"name": "edifier-m60-control-v1.2.0-linux-x86_64.tar.gz", "browser_download_url": "l4"},
+    ]
+    assert select_release_asset(legacy_assets, "win32", "windows_installer")["name"].endswith("setup.exe")
+    assert select_release_asset(legacy_assets, "win32", "windows_portable")["name"].endswith("portable.exe")
+    assert select_release_asset(legacy_assets, "linux", "linux_deb")["name"].endswith(".deb")
+    assert select_release_asset(legacy_assets, "linux", "linux_portable")["name"].endswith(".tar.gz")
 
     # Fallback to portable when a native package is missing from a release
     only_portable = [a for a in assets if a["name"].endswith("linux-x86_64.tar.gz")]
@@ -85,12 +97,12 @@ async def test_check_updates_available_and_up_to_date() -> None:
                 "body": "Release notes",
                 "assets": [
                     {
-                        "name": "EdifierM60Control-v1.3.0-win64-portable.exe",
+                        "name": "EdifierDesktop-v1.3.0-win64-portable.exe",
                         "browser_download_url": "https://example.com/win.exe",
                         "size": 12345,
                     },
                     {
-                        "name": "edifier-m60-control-v1.3.0-linux-x86_64.tar.gz",
+                        "name": "edifier-desktop-v1.3.0-linux-x86_64.tar.gz",
                         "browser_download_url": "https://example.com/linux.tar.gz",
                         "size": 23456,
                     },

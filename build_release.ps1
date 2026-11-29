@@ -3,7 +3,7 @@ Set-Location $PSScriptRoot
 
 $AppVersion = (& .\.venv\Scripts\python.exe -c "from backend.version import APP_VERSION; print(APP_VERSION)").Trim()
 if (-not $AppVersion) { throw "Could not determine APP_VERSION" }
-Write-Host "==> Building Edifier M60 / M90 Studio Control v$AppVersion for Windows (x64)"
+Write-Host "==> Building Edifier Desktop Control v$AppVersion for Windows (x64)"
 
 Write-Host "[1/5] Building frontend production bundle..."
 Push-Location frontend
@@ -21,7 +21,7 @@ Write-Host "[3/5] Running PyInstaller (--onefile --windowed)..."
   --clean `
   --onefile `
   --windowed `
-  --name EdifierM60Control `
+  --name EdifierDesktop `
   --icon build/app.ico `
   --add-data "frontend/dist;frontend/dist" `
   --collect-submodules bleak `
@@ -34,9 +34,9 @@ Write-Host "[3/5] Running PyInstaller (--onefile --windowed)..."
 
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
 
-$PortableName = "dist\EdifierM60Control-v$AppVersion-win64-portable.exe"
-Copy-Item "dist\EdifierM60Control.exe" $PortableName -Force
-Write-Host "[4/5] Built portable executables: dist\EdifierM60Control.exe & $PortableName"
+$PortableName = "dist\EdifierDesktop-v$AppVersion-win64-portable.exe"
+Copy-Item "dist\EdifierDesktop.exe" $PortableName -Force
+Write-Host "[4/5] Built portable executables: dist\EdifierDesktop.exe & $PortableName"
 
 $IsccCandidates = @(
   (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
@@ -47,7 +47,7 @@ $IsccCandidates = @(
 if ($IsccCandidates) {
   $Iscc = $IsccCandidates[0]
   Write-Host "[5/5] Compiling Windows installer via Inno Setup ($Iscc)..."
-  & $Iscc "/DMyAppVersion=$AppVersion" "installer\windows\EdifierM60Control.iss"
+  & $Iscc "/DMyAppVersion=$AppVersion" "installer\windows\EdifierDesktop.iss"
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
 } else {
   Write-Host "[5/5] Inno Setup (ISCC.exe) not found locally; skipping setup.exe build."

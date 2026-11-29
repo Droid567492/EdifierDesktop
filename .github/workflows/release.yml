@@ -52,13 +52,25 @@ jobs:
         shell: pwsh
         run: .\build_release.ps1
 
+      - name: Smoke-test Windows installer and Start Menu shortcuts
+        shell: pwsh
+        run: |
+          $setup = Get-Item "dist\EdifierDesktop-v*-win64-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Setup installer not found" }
+          $proc = Start-Process -Wait -PassThru -FilePath $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"
+          if ($proc.ExitCode -ne 0) { throw "Installer exited with code $($proc.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\EdifierDesktop\EdifierDesktop.exe"
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Edifier Desktop Control\Edifier Desktop Control.lnk"
+          if (-not (Test-Path $exe)) { throw "Missing installed exe: $exe" }
+          if (-not (Test-Path $lnk)) { throw "Missing Start Menu shortcut: $lnk" }
+
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-release-assets
           path: |
-            dist/EdifierM60Control-v*-win64-setup.exe
-            dist/EdifierM60Control-v*-win64-portable.exe
+            dist/EdifierDesktop-v*-win64-setup.exe
+            dist/EdifierDesktop-v*-win64-portable.exe
 
   build-linux:
     runs-on: ubuntu-latest
@@ -93,15 +105,15 @@ jobs:
         run: |
           chmod +x installer/linux/build_linux.sh
           bash installer/linux/build_linux.sh
-          dpkg-deb --info dist/edifier-m60-control_*.deb
+          dpkg-deb --info dist/edifier-desktop_*.deb
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: linux-release-assets
           path: |
-            dist/edifier-m60-control_*_amd64.deb
-            dist/edifier-m60-control-v*-linux-x86_64.tar.gz
+            dist/edifier-desktop_*_amd64.deb
+            dist/edifier-desktop-v*-linux-x86_64.tar.gz
 
   build-linux-rpm:
     runs-on: ubuntu-latest
@@ -128,15 +140,15 @@ jobs:
 
       - name: Smoke-test RPM install
         run: |
-          dnf install -y ./dist/edifier-m60-control-*.x86_64.rpm
-          test -x /usr/bin/edifier-m60-control
-          test "$(cat /opt/edifier-m60-control/.install-method)" = "linux_rpm"
+          dnf install -y ./dist/edifier-desktop-*.x86_64.rpm
+          test -x /usr/bin/edifier-desktop
+          test "$(cat /opt/edifier-desktop/.install-method)" = "linux_rpm"
 
       - name: Upload RPM release artifact
         uses: actions/upload-artifact@v4
         with:
           name: linux-rpm-assets
-          path: dist/edifier-m60-control-*.x86_64.rpm
+          path: dist/edifier-desktop-*.x86_64.rpm
 
   build-linux-arch:
     runs-on: ubuntu-latest
@@ -163,16 +175,16 @@ jobs:
 
       - name: Smoke-test Arch package install
         run: |
-          pacman -Qip dist/edifier-m60-control-*-x86_64.pkg.tar.zst
-          pacman -U --noconfirm dist/edifier-m60-control-*-x86_64.pkg.tar.zst
-          test -x /usr/bin/edifier-m60-control
-          test "$(cat /opt/edifier-m60-control/.install-method)" = "linux_arch"
+          pacman -Qip dist/edifier-desktop-*-x86_64.pkg.tar.zst
+          pacman -U --noconfirm dist/edifier-desktop-*-x86_64.pkg.tar.zst
+          test -x /usr/bin/edifier-desktop
+          test "$(cat /opt/edifier-desktop/.install-method)" = "linux_arch"
 
       - name: Upload Arch release artifact
         uses: actions/upload-artifact@v4
         with:
           name: linux-arch-assets
-          path: dist/edifier-m60-control-*-x86_64.pkg.tar.zst
+          path: dist/edifier-desktop-*-x86_64.pkg.tar.zst
 
   publish-release:
     needs: [build-windows, build-linux, build-linux-rpm, build-linux-arch]
@@ -195,8 +207,8 @@ jobs:
             ### Downloads
             - **Windows Installer (`*-win64-setup.exe`)**: Recommended for Windows — installs shortcuts, uninstaller, and optional Start with Windows.
             - **Windows Portable (`*-win64-portable.exe`)**: Standalone portable Windows executable.
-            - **Linux Debian/Ubuntu/Mint/Pop!_OS (`*_amd64.deb`)**: `sudo apt install ./edifier-m60-control_*_amd64.deb`
-            - **Linux Fedora/RHEL/openSUSE (`*.x86_64.rpm`)**: `sudo dnf install ./edifier-m60-control-*.x86_64.rpm` (openSUSE: `sudo zypper install --allow-unsigned-rpm ./edifier-m60-control-*.x86_64.rpm`)
-            - **Linux Arch/EndeavourOS/Manjaro/CachyOS (`*-x86_64.pkg.tar.zst`)**: `sudo pacman -U ./edifier-m60-control-*-x86_64.pkg.tar.zst`
+            - **Linux Debian/Ubuntu/Mint/Pop!_OS (`*_amd64.deb`)**: `sudo apt install ./edifier-desktop_*_amd64.deb`
+            - **Linux Fedora/RHEL/openSUSE (`*.x86_64.rpm`)**: `sudo dnf install ./edifier-desktop-*.x86_64.rpm` (openSUSE: `sudo zypper install --allow-unsigned-rpm ./edifier-desktop-*.x86_64.rpm`)
+            - **Linux Arch/EndeavourOS/Manjaro/CachyOS (`*-x86_64.pkg.tar.zst`)**: `sudo pacman -U ./edifier-desktop-*-x86_64.pkg.tar.zst`
             - **Linux Portable (`*-linux-x86_64.tar.gz`)**: Standalone bundle for any x86_64 Linux distro (includes `install.sh` / `uninstall.sh`).
           files: release-files/*

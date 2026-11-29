@@ -45,16 +45,20 @@ class _FakeReg:
 
 def test_autostart_enable_and_disable_mocked(monkeypatch) -> None:
     fake = _FakeReg()
+    fake.values[("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "EdifierM60Control")] = (
+        '"C:\\Old\\EdifierM60Control.exe" --background'
+    )
     monkeypatch.setitem(sys.modules, "winreg", fake)
     monkeypatch.setattr(sys, "platform", "win32")
 
-    assert autostart.is_autostart_enabled() is False
+    assert autostart.is_autostart_enabled() is True
 
     res_on = autostart.set_autostart(True)
     assert res_on["enabled"] is True
     assert res_on["error"] is None
     assert "--background" in str(res_on["command"])
     assert autostart.is_autostart_enabled() is True
+    assert ("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "EdifierM60Control") not in fake.values
 
     res_off = autostart.set_autostart(False)
     assert res_off["enabled"] is False
@@ -64,6 +68,6 @@ def test_autostart_enable_and_disable_mocked(monkeypatch) -> None:
 
 def test_get_startup_command_frozen(monkeypatch) -> None:
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", r"C:\Apps\EdifierM60Control.exe")
+    monkeypatch.setattr(sys, "executable", r"C:\Apps\EdifierDesktop.exe")
     cmd = autostart.get_startup_command()
-    assert cmd.endswith('EdifierM60Control.exe" --background')
+    assert cmd.endswith('EdifierDesktop.exe" --background')

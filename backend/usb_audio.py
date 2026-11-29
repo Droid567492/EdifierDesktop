@@ -415,7 +415,7 @@ def _set_linux_usb_volume_sync(
                         timeout=2,
                     )
         except Exception as exc:
-            logger.warning("Failed to update Linux M60 USB sink: %s", exc)
+            logger.warning("Failed to update Linux Edifier USB sink: %s", exc)
     return _get_linux_usb_status_sync(include_pnp=False)
 
 
@@ -446,7 +446,7 @@ def _set_endpoint_volume_sync(
                 iface = dev._dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
                 endpoint = cast(iface, POINTER(IAudioEndpointVolume))
             if endpoint is None:
-                raise RuntimeError("M60 endpoint volume interface unavailable.")
+                raise RuntimeError("Edifier USB endpoint volume interface unavailable.")
 
             if volume_percent is not None:
                 clamped = max(0, min(100, int(volume_percent)))
@@ -455,7 +455,7 @@ def _set_endpoint_volume_sync(
                 endpoint.SetMute(1 if muted else 0, None)
             break
     except Exception as exc:
-        logger.warning("Failed to update Windows M60 USB endpoint: %s", exc)
+        logger.warning("Failed to update Windows Edifier USB endpoint: %s", exc)
     finally:
         if com_initialized:
             try:

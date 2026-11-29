@@ -2,7 +2,7 @@
 # Binary package for Arch-based distros (Arch, EndeavourOS, Manjaro, CachyOS, ...).
 # Packages a pre-built PyInstaller bundle staged by installer/linux/build_arch.sh
 # (payload/ next to this PKGBUILD); pkgver is rewritten by that script.
-pkgname=edifier-m60-control
+pkgname=edifier-desktop
 pkgver=1.3.0
 pkgrel=1
 pkgdesc="Unofficial desktop controller for Edifier M60 / M90 speakers over BLE and USB-C (built using AI assistance)"
@@ -16,25 +16,27 @@ optdepends=(
   'libayatana-appindicator: System tray AppIndicator support'
   'chromium: App-window mode UI'
 )
+replaces=('edifier-m60-control')
+conflicts=('edifier-m60-control')
 options=('!strip' '!debug')
-install=edifier-m60-control.install
+install=edifier-desktop.install
 source=()
 
 package() {
   local stage="${startdir}"
 
-  install -dm755 "${pkgdir}/opt/edifier-m60-control"
-  cp -a "${stage}/payload/." "${pkgdir}/opt/edifier-m60-control/"
-  printf 'linux_arch\n' > "${pkgdir}/opt/edifier-m60-control/.install-method"
-  chmod 755 "${pkgdir}/opt/edifier-m60-control/edifier-m60-control"
+  install -dm755 "${pkgdir}/opt/edifier-desktop"
+  cp -a "${stage}/payload/." "${pkgdir}/opt/edifier-desktop/"
+  printf 'linux_arch\n' > "${pkgdir}/opt/edifier-desktop/.install-method"
+  chmod 755 "${pkgdir}/opt/edifier-desktop/edifier-desktop"
 
   install -dm755 "${pkgdir}/usr/bin"
-  ln -sf /opt/edifier-m60-control/edifier-m60-control "${pkgdir}/usr/bin/edifier-m60-control"
+  ln -sf /opt/edifier-desktop/edifier-desktop "${pkgdir}/usr/bin/edifier-desktop"
 
-  install -Dm644 "${stage}/edifier-m60-control.desktop" \
-    "${pkgdir}/usr/share/applications/edifier-m60-control.desktop"
-  install -Dm644 "${stage}/edifier-m60-control.png" \
-    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/edifier-m60-control.png"
+  install -Dm644 "${stage}/edifier-desktop.desktop" \
+    "${pkgdir}/usr/share/applications/edifier-desktop.desktop"
+  install -Dm644 "${stage}/edifier-desktop.png" \
+    "${pkgdir}/usr/share/icons/hicolor/256x256/apps/edifier-desktop.png"
   install -Dm644 "${stage}/LICENSE" \
     "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

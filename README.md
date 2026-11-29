@@ -47,34 +47,41 @@ A cross-platform (**Windows & Linux**) desktop application to control your **Edi
 Download the package for your OS from the [Releases](https://github.com/Droid567492/EdifierDesktop/releases) page:
 
 ### Windows
-- **Installer (`EdifierM60Control-v*-win64-setup.exe`)**: Standard Windows installer with Start Menu/Desktop shortcuts, uninstaller, and optional Start with Windows.
-- **Portable (`EdifierM60Control-v*-win64-portable.exe`)**: Single portable `.exe` — run directly with no installation required.
+- **Installer (`EdifierDesktop-v*-win64-setup.exe`)**: Standard Windows installer (`%LOCALAPPDATA%\Programs\EdifierDesktop`, Start Menu/Desktop shortcuts, uninstaller, and optional Start with Windows).
+- **Portable (`EdifierDesktop-v*-win64-portable.exe`)**: Single portable `.exe` — run directly with no installation required.
 
 ### Linux (x86_64)
-Native packages install to `/opt/edifier-m60-control` with a `/usr/bin/edifier-m60-control` launcher, desktop entry, and icon. Auto-update uses the same package format you installed.
+Native packages install to `/opt/edifier-desktop` with a `/usr/bin/edifier-desktop` launcher, desktop entry, and icon. Auto-update uses the same package format you installed.
 
-- **Debian / Ubuntu / Mint / Pop!_OS (`edifier-m60-control_*_amd64.deb`)**:
+- **Debian / Ubuntu / Mint / Pop!_OS (`edifier-desktop_*_amd64.deb`)**:
   ```bash
-  sudo apt install ./edifier-m60-control_*_amd64.deb
+  sudo apt install ./edifier-desktop_*_amd64.deb
   ```
-- **Fedora / RHEL / Alma / Rocky (`edifier-m60-control-*.x86_64.rpm`)**:
+- **Fedora / RHEL / Alma / Rocky (`edifier-desktop-*.x86_64.rpm`)**:
   ```bash
-  sudo dnf install ./edifier-m60-control-*.x86_64.rpm
+  sudo dnf install ./edifier-desktop-*.x86_64.rpm
   ```
   **openSUSE**:
   ```bash
-  sudo zypper install --allow-unsigned-rpm ./edifier-m60-control-*.x86_64.rpm
+  sudo zypper install --allow-unsigned-rpm ./edifier-desktop-*.x86_64.rpm
   ```
-- **Arch / EndeavourOS / Manjaro / CachyOS (`edifier-m60-control-*-x86_64.pkg.tar.zst`)**:
+- **Arch / EndeavourOS / Manjaro / CachyOS (`edifier-desktop-*-x86_64.pkg.tar.zst`)**:
   ```bash
-  sudo pacman -U ./edifier-m60-control-*-x86_64.pkg.tar.zst
+  sudo pacman -U ./edifier-desktop-*-x86_64.pkg.tar.zst
   ```
-- **Portable Archive (`edifier-m60-control-v*-linux-x86_64.tar.gz`)**:
+- **Portable Archive (`edifier-desktop-v*-linux-x86_64.tar.gz`)**:
   ```bash
-  tar -xzf edifier-m60-control-v*-linux-x86_64.tar.gz
-  cd edifier-m60-control-v*-linux-x86_64
-  ./install.sh   # optional per-user desktop & ~/.local/bin install
+  tar -xzf edifier-desktop-v*-linux-x86_64.tar.gz
+  cd edifier-desktop-v*-linux-x86_64
+  ./install.sh   # optional per-user install (see locations below)
   ```
+  When run, `./install.sh` installs only for the current user (`$HOME`) into:
+  - `~/.local/share/edifier-desktop/` (application bundle)
+  - `~/.local/bin/edifier-desktop` (symlink to launcher)
+  - `~/.local/share/applications/edifier-desktop.desktop` (menu entry)
+  - `~/.local/share/icons/hicolor/256x256/apps/edifier-desktop.png` (app icon)
+  Run `~/.local/share/edifier-desktop/uninstall.sh` to remove all four.
+
   *Linux notes*: Requires BlueZ (`bluetoothd`) for BLE, `pulseaudio-utils` or `pipewire-pulse` (`pactl`) for USB-C volume sync, and a Chromium-based browser (`chromium` / `google-chrome` / `microsoft-edge`) for `--app` window mode (falls back to default browser otherwise).
 
 ## How Bluetooth & USB-C Work on the Edifier M60 / M90

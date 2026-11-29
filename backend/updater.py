@@ -55,7 +55,10 @@ def detect_install_mode() -> str:
             return "windows_installer"
         return "windows_portable"
     if sys.platform.startswith("linux"):
-        if str(exe_path).startswith("/opt/edifier-m60-control"):
+        exe_str = str(exe_path)
+        if exe_str.startswith("/opt/edifier-desktop") or exe_str.startswith(
+            "/opt/edifier-m60-control"
+        ):
             return detect_linux_package_mode(exe_path.parent)
         return "linux_portable"
     return "portable"
@@ -104,13 +107,15 @@ def select_release_asset(
             return _find_matching(
                 [
                     lambda n: n.endswith("win64-setup.exe") or "setup" in n and n.endswith(".exe"),
-                    lambda n: n.endswith("win64-portable.exe") or n == "edifierm60control.exe",
+                    lambda n: n.endswith("win64-portable.exe")
+                    or n in {"edifierdesktop.exe", "edifierm60control.exe"},
                     lambda n: n.endswith(".exe"),
                 ]
             )
         return _find_matching(
             [
-                lambda n: n.endswith("win64-portable.exe") or n == "edifierm60control.exe",
+                lambda n: n.endswith("win64-portable.exe")
+                or n in {"edifierdesktop.exe", "edifierm60control.exe"},
                 lambda n: n.endswith(".exe") and "setup" not in n,
                 lambda n: n.endswith(".exe"),
             ]
@@ -166,11 +171,11 @@ class UpdateState:
 
 def _update_cache_dir() -> Path:
     if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA", Path.cwd())) / "EdifierM60Desktop"
+        base = Path(os.environ.get("LOCALAPPDATA", Path.cwd())) / "EdifierDesktop"
     else:
         base = (
             Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-            / "EdifierM60Desktop"
+            / "EdifierDesktop"
         )
     path = base / "updates"
     path.mkdir(parents=True, exist_ok=True)
@@ -222,7 +227,7 @@ class UpdateManager:
         api_url = f"https://api.github.com/repos/{self.owner}/{self.repo}/releases/latest"
         headers = {
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"EdifierM60Desktop/{self.current_version}",
+            "User-Agent": f"EdifierDesktop/{self.current_version}",
             "X-GitHub-Api-Version": "2022-11-28",
         }
 

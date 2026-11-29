@@ -57,7 +57,7 @@ class WindowsVolumeHotkeyBridge:
             self.last_error = None
             ready = threading.Event()
             self._thread = threading.Thread(
-                target=self._run_loop, args=(ready,), daemon=True, name="M60Hotkeys"
+                target=self._run_loop, args=(ready,), daemon=True, name="EdifierHotkeys"
             )
             self._thread.start()
             ready.wait(timeout=2.0)

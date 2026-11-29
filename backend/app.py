@@ -116,15 +116,15 @@ def _apply_window_icon_later(ico_path: Path, title_substring: str = "Edifier") -
         except Exception:
             pass
 
-    threading.Thread(target=_worker, daemon=True, name="M60WindowIcon").start()
+    threading.Thread(target=_worker, daemon=True, name="EdifierWindowIcon").start()
 
 
 def _app_data_dir() -> Path:
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.cwd())) / "EdifierM60Desktop"
+        return Path(os.environ.get("LOCALAPPDATA", Path.cwd())) / "EdifierDesktop"
     xdg = os.environ.get("XDG_CACHE_HOME")
     base = Path(xdg) if xdg else (Path.home() / ".cache")
-    return base / "EdifierM60Desktop"
+    return base / "EdifierDesktop"
 
 
 def open_app_window(url: str) -> None:
@@ -151,7 +151,7 @@ def open_app_window(url: str) -> None:
             "--no-first-run",
         ]
         if sys.platform.startswith("linux"):
-            cmd.append("--class=edifier-m60-control")
+            cmd.append("--class=edifier-desktop")
         try:
             subprocess.Popen(
                 cmd,
@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
             return getattr(ctx.ble.state, "model", "m60")
 
         menu = pystray.Menu(
-            pystray.MenuItem("Open Edifier M60 / M90 Studio", lambda _i, _it: open_app_window(url), default=True),
+            pystray.MenuItem("Open Edifier Desktop Control", lambda _i, _it: open_app_window(url), default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 "Volume +1",
@@ -388,9 +388,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         icon = pystray.Icon(
-            "EdifierM60Control",
+            "EdifierDesktop",
             _create_tray_image(),
-            "Edifier M60 / M90 Studio Control",
+            "Edifier Desktop Control (M60 & M90)",
             menu,
         )
         tray_icon_holder.append(icon)

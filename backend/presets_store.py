@@ -95,11 +95,11 @@ def _default_config_path() -> Path:
     if sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            return Path(local_app_data) / "EdifierM60Desktop" / "config.json"
+            return Path(local_app_data) / "EdifierDesktop" / "config.json"
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg) if xdg else (Path.home() / ".config")
-        return base / "EdifierM60Desktop" / "config.json"
+        return base / "EdifierDesktop" / "config.json"
     return Path.cwd() / "data" / "config.json"
 
 
@@ -112,7 +112,16 @@ class PresetsStore:
 
     def _load(self) -> None:
         with self._lock:
-            if self.path.exists():
+            migrated_from_legacy = False
+            if not self.path.exists():
+                legacy_path = self.path.parent.parent / "EdifierM60Desktop" / "config.json"
+                if legacy_path.exists():
+                    try:
+                        self._data = json.loads(legacy_path.read_text(encoding="utf-8"))
+                        migrated_from_legacy = True
+                    except (OSError, json.JSONDecodeError):
+                        self._data = {}
+            elif self.path.exists():
                 try:
                     self._data = json.loads(self.path.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -147,7 +156,7 @@ class PresetsStore:
                     if starter["id"] not in existing_ids:
                         self._data["saved_eq_presets"].append(dict(starter))
                         changed = True
-                if changed:
+                if changed or migrated_from_legacy:
                     self._save_locked()
 
     def _save_locked(self) -> None:
