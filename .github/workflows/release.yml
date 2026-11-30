@@ -267,13 +267,17 @@ jobs:
       - name: Stage macOS release assets & Homebrew Cask
         run: |
           APP_VERSION="$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)"
+          TAG_NAME="${GITHUB_REF_NAME:-v${APP_VERSION}}"
           mkdir -p dist
           DMG_FILE="$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -n1)"
           APP_DIR="$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' | head -n1)"
           cp "$DMG_FILE" "dist/EdifierDesktop-v${APP_VERSION}-macos-universal.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/EdifierDesktop-v${APP_VERSION}-macos-universal.zip"
           DMG_SHA="$(shasum -a 256 "dist/EdifierDesktop-v${APP_VERSION}-macos-universal.dmg" | awk '{print $1}')"
-          sed -e "s/version \".*\"/version \"${APP_VERSION}\"/" -e "s/sha256 :no_check/sha256 \"${DMG_SHA}\"/" installer/macos/edifier-desktop.rb > dist/edifier-desktop.rb
+          sed -e "s/version \".*\"/version \"${APP_VERSION}\"/" \
+              -e "s/sha256 :no_check/sha256 \"${DMG_SHA}\"/" \
+              -e "s|releases/download/v#{version}/|releases/download/${TAG_NAME}/|" \
+              installer/macos/edifier-desktop.rb > dist/edifier-desktop.rb
           ls -lh dist/
 
       - name: Upload macOS release artifacts
@@ -299,6 +303,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           body: |
             > **Disclaimer:** This is an unofficial community tool for Edifier M60 & M90 speakers and was built using AI assistance. It is not affiliated with Edifier and is provided as-is.
@@ -306,7 +311,9 @@ jobs:
             ### Downloads (Native Rust + Tauri v2)
             - **Windows Installer (`*-win64-setup.exe`)**: Recommended for Windows — native app with WebView2, shortcuts, uninstaller, and optional Start with Windows.
             - **Windows Portable (`*-win64-portable.exe`)**: Standalone portable Windows executable.
-            - **macOS Universal (`*-macos-universal.dmg` / Homebrew Cask)**: Apple Silicon & Intel (`macos-12+`). Run `xattr -cr "/Applications/Edifier Desktop.app"` or pass `--no-quarantine` with Homebrew if Gatekeeper warns about unsigned apps.
+            - **macOS Homebrew Cask (`edifier-desktop.rb`)**: `curl -fsSLO https://github.com/Droid567492/EdifierDesktop/releases/download/${{ github.ref_name }}/edifier-desktop.rb && brew install --cask --no-quarantine ./edifier-desktop.rb`
+            - **macOS DMG (`*-macos-universal.dmg`)**: Drag `Edifier Desktop.app` to `/Applications`, then run `xattr -cr "/Applications/Edifier Desktop.app" && open "/Applications/Edifier Desktop.app"`
+            - **macOS ZIP (`*-macos-universal.zip`)**: `unzip EdifierDesktop-v*-macos-universal.zip && xattr -cr "Edifier Desktop.app" && open "Edifier Desktop.app"`
             - **Linux Debian/Ubuntu/Mint/Pop!_OS (`*_amd64.deb`)**: `sudo apt install ./edifier-desktop_*_amd64.deb`
             - **Linux Fedora/RHEL/openSUSE (`*.x86_64.rpm`)**: `sudo dnf install ./edifier-desktop-*.x86_64.rpm` (openSUSE: `sudo zypper install --allow-unsigned-rpm ./edifier-desktop-*.x86_64.rpm`)
             - **Linux Arch/EndeavourOS/Manjaro/CachyOS (`*-x86_64.pkg.tar.zst`)**: `sudo pacman -U ./edifier-desktop-*-x86_64.pkg.tar.zst`
