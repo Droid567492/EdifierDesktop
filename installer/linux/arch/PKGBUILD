@@ -1,20 +1,19 @@
 # Maintainer: Droid567492 <Droid567492@users.noreply.github.com>
 # Binary package for Arch-based distros (Arch, EndeavourOS, Manjaro, CachyOS, ...).
-# Packages a pre-built PyInstaller bundle staged by installer/linux/build_arch.sh
+# Packages the native Tauri v2 Rust release binary staged by installer/linux/build_arch.sh
 # (payload/ next to this PKGBUILD); pkgver is rewritten by that script.
 pkgname=edifier-desktop
-pkgver=1.3.0
+pkgver=2.0.0
 pkgrel=1
-pkgdesc="Unofficial desktop controller for Edifier M60 / M90 speakers over BLE and USB-C (built using AI assistance)"
+pkgdesc="Unofficial native desktop controller for Edifier M60 / M90 speakers over BLE and USB-C (built using AI assistance)"
 arch=('x86_64')
 url="https://github.com/Droid567492/EdifierDesktop"
 license=('MIT')
-depends=('bluez' 'gtk3' 'glib2' 'glibc')
+depends=('bluez' 'webkit2gtk-4.1' 'gtk3' 'glib2' 'glibc' 'dbus')
 optdepends=(
   'pipewire-pulse: USB-C audio volume sync via pactl'
   'pulseaudio-utils: USB-C audio volume sync via pactl'
   'libayatana-appindicator: System tray AppIndicator support'
-  'chromium: App-window mode UI'
 )
 replaces=('edifier-m60-control')
 conflicts=('edifier-m60-control')

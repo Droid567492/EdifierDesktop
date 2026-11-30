@@ -1,0 +1,1521 @@
+//! Async Edifier M60 / M90 BLE controller (real btleplug hardware + Demo Mode simulator).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use btleplug::api::{
+    Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+};
+use btleplug::platform::{Adapter, Manager, Peripheral};
+use chrono::Utc;
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::protocol::{
+    cmd_cancel_timed_off, cmd_disconnect_bt_audio, cmd_playback, cmd_power_off_device,
+    cmd_query_a2dp_state, cmd_query_audio_decoding, cmd_query_capabilities,
+    cmd_query_classic_mac, cmd_query_codec_m90, cmd_query_custom_eq, cmd_query_eq_preset,
+    cmd_query_firmware, cmd_query_input, cmd_query_ldac, cmd_query_multipoint, cmd_query_name,
+    cmd_query_power_save, cmd_query_prompt_tone, cmd_query_smart_light, cmd_query_sub_out,
+    cmd_query_timed_off, cmd_query_volume, cmd_set_codec_m90, cmd_set_custom_eq_band,
+    cmd_set_custom_eq_meta, cmd_set_eq_preset_code, cmd_set_input_code, cmd_set_ldac,
+    cmd_set_multipoint, cmd_set_name, cmd_set_power_save, cmd_set_prompt_tone,
+    cmd_set_smart_light, cmd_set_sub_out, cmd_set_timed_off, cmd_set_volume, compute_checksum,
+    decode_a2dp_state, decode_audio_decoding, decode_capabilities, decode_classic_mac,
+    decode_codec_m90, decode_custom_eq, decode_eq_preset_label, decode_firmware,
+    decode_input_label, decode_ldac, decode_multipoint, decode_name, decode_power_save,
+    decode_prompt_tone, decode_smart_light, decode_sub_out, decode_timed_off, decode_volume,
+    default_custom_eq_bands, describe_frame, m60_adv_uuid, m60_service_uuid, m90_adv_uuid,
+    m90_service_uuid, notify_char_uuid, opcode, parse_frame, to_hex_upper, write_char_uuid,
+    Capabilities, CustomEqState, EqBand, EqPreset, Frame, FrameReassembler, InputSource, LdacMode,
+    M90EqPreset, M90InputSource, PlaybackAction, ProtocolError, SmartLightSensitivity,
+    SmartLightTimer, SpeakerModel, SubOutLevel, HEADER_MAGIC_ED, M60_INPUT_GROUP, M60_MAX_VOLUME,
+    M90_INPUT_GROUP,
+};
+use crate::simulator::SimulatedEdifierDevice;
+
+const MAX_FRAME_LOGS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerState {
+    pub connected: bool,
+    pub connecting: bool,
+    pub demo_mode: bool,
+    pub model: String,
+    pub address: Option<String>,
+    pub device_name: String,
+    pub firmware: Option<String>,
+    pub classic_mac: Option<String>,
+    pub capabilities: Option<Capabilities>,
+    pub input_source: String,
+    pub input_settling: bool,
+    pub volume: u8,
+    pub max_volume: u8,
+    pub eq_preset: String,
+    pub custom_eq: CustomEqState,
+    pub ldac_mode: String,
+    pub prompt_tone: bool,
+    pub smart_light_timer: String,
+    pub smart_light_sensitivity: String,
+    pub sub_out_level: String,
+    pub multipoint: bool,
+    pub power_save: bool,
+    pub timed_off_minutes: u16,
+    pub a2dp_state_code: Option<u8>,
+    pub a2dp_state: String,
+    pub audio_decoding_code: Option<u8>,
+    pub audio_decoding: String,
+    pub notice: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl Default for SpeakerState {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            connecting: false,
+            demo_mode: false,
+            model: SpeakerModel::M60.as_str().into(),
+            address: None,
+            device_name: "EDIFIER M60".into(),
+            firmware: None,
+            classic_mac: None,
+            capabilities: None,
+            input_source: "bluetooth".into(),
+            input_settling: false,
+            volume: 0,
+            max_volume: M60_MAX_VOLUME,
+            eq_preset: "music".into(),
+            custom_eq: CustomEqState::default(),
+            ldac_mode: "disabled".into(),
+            prompt_tone: true,
+            smart_light_timer: "10s".into(),
+            smart_light_sensitivity: "general".into(),
+            sub_out_level: "medium".into(),
+            multipoint: false,
+            power_save: false,
+            timed_off_minutes: 0,
+            a2dp_state_code: None,
+            a2dp_state: "unknown".into(),
+            audio_decoding_code: None,
+            audio_decoding: "Unknown".into(),
+            notice: None,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FrameLogEntry {
+    pub ts: String,
+    pub direction: String,
+    pub hex: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScannedDevice {
+    pub address: String,
+    pub name: String,
+    pub rssi: Option<i16>,
+    pub service_uuids: Vec<String>,
+    pub is_edifier: bool,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomEqBandInput {
+    pub index: u8,
+    pub gain_db: f64,
+    #[serde(default)]
+    pub freq: Option<u16>,
+    #[serde(default)]
+    pub q_raw: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawHexResponse {
+    pub sent_hex: String,
+    pub reply_hex: Option<String>,
+}
+
+pub type EventSink = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+struct ActiveBleLink {
+    peripheral: Peripheral,
+    write_char: Characteristic,
+    notify_char: Characteristic,
+    notify_task: JoinHandle<()>,
+    disconnect_task: JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Tasks {
+    poll: Option<JoinHandle<()>>,
+    settle: Option<JoinHandle<()>>,
+}
+
+pub struct BleController {
+    state: Arc<Mutex<SpeakerState>>,
+    sim: Arc<Mutex<Option<SimulatedEdifierDevice>>>,
+    link: Arc<Mutex<Option<ActiveBleLink>>>,
+    reassembler: Arc<Mutex<FrameReassembler>>,
+    cmd_lock: Arc<AsyncMutex<()>>,
+    pending: Arc<Mutex<HashMap<(u8, u8), oneshot::Sender<Frame>>>>,
+    frame_logs: Arc<Mutex<VecDeque<FrameLogEntry>>>,
+    tasks: Arc<Mutex<Tasks>>,
+    poll_cycle: Arc<Mutex<u64>>,
+    event_sink: Mutex<Option<EventSink>>,
+}
+
+impl BleController {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Arc::new(Mutex::new(SpeakerState::default())),
+            sim: Arc::new(Mutex::new(None)),
+            link: Arc::new(Mutex::new(None)),
+            reassembler: Arc::new(Mutex::new(FrameReassembler::new(true))),
+            cmd_lock: Arc::new(AsyncMutex::new(())),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            frame_logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_FRAME_LOGS))),
+            tasks: Arc::new(Mutex::new(Tasks::default())),
+            poll_cycle: Arc::new(Mutex::new(0)),
+            event_sink: Mutex::new(None),
+        })
+    }
+
+    pub fn set_event_sink(&self, sink: EventSink) {
+        *self.event_sink.lock().unwrap() = Some(sink);
+    }
+
+    pub fn snapshot(&self) -> SpeakerState {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn recent_logs(&self) -> Vec<FrameLogEntry> {
+        self.frame_logs.lock().unwrap().iter().cloned().collect()
+    }
+
+    fn emit(&self, event_name: &str, payload: serde_json::Value) {
+        if let Some(cb) = self.event_sink.lock().unwrap().clone() {
+            cb(event_name, payload);
+        }
+    }
+
+    fn emit_state(&self) {
+        let snap = self.snapshot();
+        if let Ok(val) = serde_json::to_value(&snap) {
+            self.emit("ble_state", val);
+        }
+    }
+
+    fn record_log(&self, direction: &str, raw: &[u8], summary: String) -> FrameLogEntry {
+        let entry = FrameLogEntry {
+            ts: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            direction: direction.to_string(),
+            hex: to_hex_upper(raw),
+            summary,
+        };
+        let mut guard = self.frame_logs.lock().unwrap();
+        if guard.len() >= MAX_FRAME_LOGS {
+            guard.pop_front();
+        }
+        guard.push_back(entry.clone());
+        entry
+    }
+
+    fn current_model(&self) -> SpeakerModel {
+        let model_str = self.state.lock().unwrap().model.clone();
+        SpeakerModel::from_str(&model_str).unwrap_or(SpeakerModel::M60)
+    }
+
+    async fn get_adapter() -> Result<Adapter, String> {
+        let manager = Manager::new()
+            .await
+            .map_err(|e| format!("Failed to initialize Bluetooth manager: {e}"))?;
+        let adapters = manager
+            .adapters()
+            .await
+            .map_err(|e| format!("Failed to enumerate Bluetooth adapters: {e}"))?;
+        adapters
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No Bluetooth Low Energy adapter found on this system.".to_string())
+    }
+
+    fn peripheral_address_str(peripheral: &Peripheral, props: Option<&btleplug::api::PeripheralProperties>) -> String {
+        let bd = props.map(|p| p.address).unwrap_or_else(|| peripheral.address());
+        let bd_str = bd.to_string();
+        if bd_str != "00:00:00:00:00:00" && !bd_str.is_empty() {
+            bd_str
+        } else {
+            peripheral.id().to_string()
+        }
+    }
+
+    fn matches_address(
+        target: &str,
+        peripheral: &Peripheral,
+        props: Option<&btleplug::api::PeripheralProperties>,
+    ) -> bool {
+        let want = target.trim().to_ascii_lowercase();
+        let addr = Self::peripheral_address_str(peripheral, props).to_ascii_lowercase();
+        let id_str = peripheral.id().to_string().to_ascii_lowercase();
+        let raw_bd = peripheral.address().to_string().to_ascii_lowercase();
+        want == addr || want == id_str || (!raw_bd.is_empty() && raw_bd != "00:00:00:00:00:00" && want == raw_bd)
+    }
+
+    pub async fn scan(&self, timeout_secs: f64, show_all: bool) -> Result<Vec<ScannedDevice>, String> {
+        let adapter = Self::get_adapter().await?;
+        let wait_secs = timeout_secs.clamp(1.0, 20.0);
+        adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(|e| format!("Failed to start BLE scan: {e}"))?;
+        tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+        let _ = adapter.stop_scan().await;
+
+        let peripherals = adapter
+            .peripherals()
+            .await
+            .map_err(|e| format!("Failed to read scanned BLE peripherals: {e}"))?;
+
+        let m60_adv = m60_adv_uuid();
+        let m90_adv = m90_adv_uuid();
+        let m60_svc = m60_service_uuid();
+        let m90_svc = m90_service_uuid();
+
+        let mut results = Vec::new();
+        for p in peripherals {
+            let props = p.properties().await.ok().flatten();
+            let address = Self::peripheral_address_str(&p, props.as_ref());
+            let name = props
+                .as_ref()
+                .and_then(|pr| pr.local_name.clone())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let rssi = props.as_ref().and_then(|pr| pr.rssi);
+            let uuids: Vec<Uuid> = props
+                .as_ref()
+                .map(|pr| pr.services.clone())
+                .unwrap_or_default();
+            let uuid_strs: Vec<String> = uuids.iter().map(|u| u.to_string().to_ascii_lowercase()).collect();
+
+            let low_name = name.to_ascii_lowercase();
+            let is_m90 = low_name.contains("m90") || uuids.contains(&m90_adv) || uuids.contains(&m90_svc);
+            let is_m60 = low_name.contains("m60") || uuids.contains(&m60_adv) || uuids.contains(&m60_svc);
+            let is_edifier = low_name.contains("edifier") || is_m60 || is_m90;
+
+            if !show_all && !is_edifier {
+                continue;
+            }
+            let model = if is_m90 {
+                Some("m90".into())
+            } else if is_m60 {
+                Some("m60".into())
+            } else {
+                None
+            };
+
+            results.push(ScannedDevice {
+                address,
+                name: if name.is_empty() {
+                    "(Unnamed BLE device)".into()
+                } else {
+                    name
+                },
+                rssi,
+                service_uuids: uuid_strs,
+                is_edifier,
+                model,
+            });
+        }
+
+        results.sort_by(|a, b| {
+            b.is_edifier
+                .cmp(&a.is_edifier)
+                .then_with(|| b.rssi.unwrap_or(-999).cmp(&a.rssi.unwrap_or(-999)))
+        });
+        Ok(results)
+    }
+
+    pub async fn set_demo_mode(self: &Arc<Self>, enabled: bool, model: &str) -> Result<SpeakerState, String> {
+        if enabled {
+            let m = SpeakerModel::from_str(model).map_err(|e| e.to_string())?;
+            self.disconnect().await;
+            *self.sim.lock().unwrap() = Some(SimulatedEdifierDevice::new(m));
+            {
+                let mut st = self.state.lock().unwrap();
+                *st = SpeakerState {
+                    connected: true,
+                    demo_mode: true,
+                    model: m.as_str().into(),
+                    address: Some(format!("DEMO:{}:00:00:01", m.as_str().to_ascii_uppercase())),
+                    device_name: format!("EDIFIER {}", m.as_str().to_ascii_uppercase()),
+                    max_volume: m.max_volume(),
+                    eq_preset: if m == SpeakerModel::M90 {
+                        "classic".into()
+                    } else {
+                        "music".into()
+                    },
+                    custom_eq: CustomEqState {
+                        format_byte: if m == SpeakerModel::M90 { 0x10 } else { 0x03 },
+                        bands: default_custom_eq_bands(m),
+                        timestamp: None,
+                        name: String::new(),
+                    },
+                    notice: Some(format!(
+                        "Demo Mode active — interacting with an in-memory Edifier {} emulator.",
+                        m.as_str().to_ascii_uppercase()
+                    )),
+                    ..SpeakerState::default()
+                };
+            }
+            self.refresh_all().await?;
+            return Ok(self.snapshot());
+        }
+
+        if self.state.lock().unwrap().demo_mode {
+            *self.sim.lock().unwrap() = None;
+            *self.state.lock().unwrap() = SpeakerState::default();
+            self.emit_state();
+        }
+        Ok(self.snapshot())
+    }
+
+    async fn find_peripheral(adapter: &Adapter, address: &str) -> Result<Peripheral, String> {
+        if let Ok(list) = adapter.peripherals().await {
+            for p in list {
+                let props = p.properties().await.ok().flatten();
+                if Self::matches_address(address, &p, props.as_ref()) {
+                    return Ok(p);
+                }
+            }
+        }
+
+        adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(|e| format!("Failed to scan for {address}: {e}"))?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let mut found: Option<Peripheral> = None;
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(list) = adapter.peripherals().await {
+                for p in list {
+                    let props = p.properties().await.ok().flatten();
+                    if Self::matches_address(address, &p, props.as_ref()) {
+                        found = Some(p);
+                        break;
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let _ = adapter.stop_scan().await;
+        found.ok_or_else(|| {
+            format!("Bluetooth device {address} not found nearby. Click Scan first and make sure the speaker is awake.")
+        })
+    }
+
+    pub async fn connect(self: &Arc<Self>, address: &str) -> Result<SpeakerState, String> {
+        let clean_addr = address.trim().to_string();
+        if clean_addr.is_empty() {
+            return Err("Bluetooth address is required.".into());
+        }
+
+        self.disconnect().await;
+        *self.sim.lock().unwrap() = None;
+        {
+            let mut st = self.state.lock().unwrap();
+            *st = SpeakerState {
+                connected: false,
+                connecting: true,
+                address: Some(clean_addr.clone()),
+                notice: Some(format!("Connecting to {clean_addr}...")),
+                ..SpeakerState::default()
+            };
+        }
+        self.emit_state();
+
+        let connect_result: Result<(), String> = async {
+            let adapter = Self::get_adapter().await?;
+            let peripheral = Self::find_peripheral(&adapter, &clean_addr).await?;
+            tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
+                .await
+                .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
+                .map_err(|e| format!("Failed to connect to {clean_addr}: {e}"))?;
+
+            if let Err(e) = peripheral.discover_services().await {
+                let _ = peripheral.disconnect().await;
+                return Err(format!("Failed to discover GATT services: {e}"));
+            }
+
+            let services = peripheral.services();
+            let m90_svc = m90_service_uuid();
+            let m60_svc = m60_service_uuid();
+            let (service, detected_model) = if let Some(s) = services.iter().find(|s| s.uuid == m90_svc) {
+                (s.clone(), SpeakerModel::M90)
+            } else if let Some(s) = services.iter().find(|s| s.uuid == m60_svc) {
+                (s.clone(), SpeakerModel::M60)
+            } else {
+                let _ = peripheral.disconnect().await;
+                return Err(
+                    "Connected to device, but neither Edifier M60 (4809f601-...) nor Edifier M90 (48094503-...) GATT service was exposed. Close the EDIFIER ConneX phone app (only 1 BLE connection is allowed) or wake the speaker by playing audio."
+                        .into(),
+                );
+            };
+
+            let n_uuid = notify_char_uuid();
+            let w_uuid = write_char_uuid();
+            let notify_char = service
+                .characteristics
+                .iter()
+                .find(|c| c.uuid == n_uuid)
+                .cloned();
+            let write_char = service
+                .characteristics
+                .iter()
+                .find(|c| c.uuid == w_uuid)
+                .cloned();
+            let (Some(notify_char), Some(write_char)) = (notify_char, write_char) else {
+                let _ = peripheral.disconnect().await;
+                return Err("Edifier GATT control characteristics (48090001/48090002) not found.".into());
+            };
+
+            self.reassembler.lock().unwrap().clear();
+            if let Err(e) = peripheral.subscribe(&notify_char).await {
+                let _ = peripheral.disconnect().await;
+                return Err(format!("Failed to subscribe to BLE notifications: {e}"));
+            }
+
+            let mut notif_stream = peripheral.notifications().await.map_err(|e| {
+                format!("Failed to open BLE notification stream: {e}")
+            })?;
+            let mut adapter_events = adapter.events().await.ok();
+            let target_id = peripheral.id();
+
+            let self_notif = Arc::clone(self);
+            let notify_task = tokio::spawn(async move {
+                while let Some(notif) = notif_stream.next().await {
+                    self_notif.handle_notify_bytes(&notif.value);
+                }
+                self_notif.handle_unexpected_disconnect().await;
+            });
+
+            let self_disc = Arc::clone(self);
+            let disconnect_task = tokio::spawn(async move {
+                if let Some(ref mut events) = adapter_events {
+                    while let Some(ev) = events.next().await {
+                        if let CentralEvent::DeviceDisconnected(id) = ev {
+                            if id == target_id {
+                                self_disc.handle_unexpected_disconnect().await;
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+
+            *self.link.lock().unwrap() = Some(ActiveBleLink {
+                peripheral,
+                write_char,
+                notify_char,
+                notify_task,
+                disconnect_task,
+            });
+
+            {
+                let mut st = self.state.lock().unwrap();
+                st.connected = true;
+                st.connecting = false;
+                st.demo_mode = false;
+                st.model = detected_model.as_str().into();
+                st.max_volume = detected_model.max_volume();
+                st.device_name = if detected_model == SpeakerModel::M90 {
+                    "EDIFIER M90".into()
+                } else {
+                    "EDIFIER M60".into()
+                };
+                st.eq_preset = if detected_model == SpeakerModel::M90 {
+                    "classic".into()
+                } else {
+                    "music".into()
+                };
+                st.custom_eq = CustomEqState {
+                    format_byte: if detected_model == SpeakerModel::M90 {
+                        0x10
+                    } else {
+                        0x03
+                    },
+                    bands: default_custom_eq_bands(detected_model),
+                    timestamp: None,
+                    name: String::new(),
+                };
+                st.last_error = None;
+                st.notice = Some(format!(
+                    "Connected to Edifier {} over BLE.",
+                    detected_model.as_str().to_ascii_uppercase()
+                ));
+            }
+            self.emit_state();
+            Ok(())
+        }
+        .await;
+
+        if let Err(err) = connect_result {
+            self.cleanup_link(false).await;
+            {
+                let mut st = self.state.lock().unwrap();
+                st.connected = false;
+                st.connecting = false;
+                st.last_error = Some(err.clone());
+                st.notice = None;
+            }
+            self.emit_state();
+            return Err(err);
+        }
+
+        let _ = self.refresh_all().await;
+        *self.poll_cycle.lock().unwrap() = 0;
+        let self_poll = Arc::clone(self);
+        let poll_handle = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let (connected, demo) = {
+                    let st = self_poll.state.lock().unwrap();
+                    (st.connected, st.demo_mode)
+                };
+                if !connected || demo {
+                    break;
+                }
+                let _ = self_poll.sync_fast_state().await;
+            }
+        });
+        self.tasks.lock().unwrap().poll = Some(poll_handle);
+
+        Ok(self.snapshot())
+    }
+
+    async fn cleanup_link(&self, unsubscribe: bool) {
+        {
+            let mut tasks = self.tasks.lock().unwrap();
+            if let Some(h) = tasks.poll.take() {
+                h.abort();
+            }
+            if let Some(h) = tasks.settle.take() {
+                h.abort();
+            }
+        }
+        self.pending.lock().unwrap().clear();
+
+        let link = self.link.lock().unwrap().take();
+        if let Some(l) = link {
+            l.notify_task.abort();
+            l.disconnect_task.abort();
+            if unsubscribe {
+                let _ = l.peripheral.unsubscribe(&l.notify_char).await;
+            }
+            let _ = l.peripheral.disconnect().await;
+        }
+    }
+
+    pub async fn disconnect(&self) -> SpeakerState {
+        self.cleanup_link(true).await;
+        *self.sim.lock().unwrap() = None;
+        *self.state.lock().unwrap() = SpeakerState::default();
+        self.emit_state();
+        self.snapshot()
+    }
+
+    async fn handle_unexpected_disconnect(&self) {
+        let was_connected = {
+            let st = self.state.lock().unwrap();
+            st.connected && !st.demo_mode
+        };
+        if !was_connected && self.link.lock().unwrap().is_none() {
+            return;
+        }
+        self.cleanup_link(false).await;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.connected = false;
+            st.connecting = false;
+            st.notice = Some(
+                "BLE connection closed. If you switched LDAC or disconnected BT audio, reconnect once the speaker finishes restarting its link."
+                    .into(),
+            );
+        }
+        self.emit_state();
+    }
+
+    fn handle_notify_bytes(&self, raw: &[u8]) {
+        let frames = self.reassembler.lock().unwrap().feed(raw);
+        for frame in frames {
+            self.process_incoming_frame(frame);
+        }
+    }
+
+    fn process_incoming_frame(&self, frame: Frame) {
+        let entry = self.record_log("RX", &frame.raw, describe_frame(&frame));
+        if let Ok(val) = serde_json::to_value(&entry) {
+            self.emit("frame_log", val);
+        }
+        let key = (frame.magic, frame.opcode);
+        let waiter = self.pending.lock().unwrap().remove(&key);
+        let unsolicited = waiter.is_none();
+
+        let state_changed = {
+            let mut st = self.state.lock().unwrap();
+            let before = st.clone();
+            Self::apply_frame_to_state(&mut st, &frame, unsolicited);
+            *st != before
+        };
+
+        if let Some(tx) = waiter {
+            let _ = tx.send(frame);
+        } else if state_changed {
+            self.emit_state();
+        }
+    }
+
+    fn apply_frame_to_state(state: &mut SpeakerState, frame: &Frame, unsolicited: bool) {
+        let op = frame.opcode;
+        let p = &frame.payload;
+        let model = SpeakerModel::from_str(&state.model).unwrap_or(SpeakerModel::M60);
+
+        if frame.magic == HEADER_MAGIC_ED {
+            if (op == opcode::QUERY_SUB_OUT || op == opcode::SET_SUB_OUT) && !p.is_empty() {
+                if let Ok(lvl) = decode_sub_out(p) {
+                    state.sub_out_level = lvl.label().into();
+                }
+            }
+            return;
+        }
+
+        match op {
+            opcode::QUERY_NAME if !p.is_empty() => {
+                state.device_name = decode_name(p);
+            }
+            opcode::QUERY_FIRMWARE if !p.is_empty() => {
+                state.firmware = Some(decode_firmware(p));
+            }
+            opcode::QUERY_CLASSIC_MAC if !p.is_empty() => {
+                state.classic_mac = Some(decode_classic_mac(p));
+            }
+            opcode::QUERY_CAPABILITIES if !p.is_empty() => {
+                state.capabilities = Some(decode_capabilities(p));
+            }
+            opcode::QUERY_INPUT | opcode::SET_INPUT
+                if p.len() >= 2 && (p[0] == M60_INPUT_GROUP || p[0] == M90_INPUT_GROUP) =>
+            {
+                if let Ok(label) = decode_input_label(p, model) {
+                    state.input_source = label.into();
+                }
+            }
+            opcode::QUERY_VOLUME | opcode::SET_VOLUME => {
+                if p.len() >= 2 {
+                    if let Ok((max_v, cur_v)) = decode_volume(p) {
+                        state.max_volume = if max_v > 0 { max_v } else { model.max_volume() };
+                        state.volume = cur_v;
+                    }
+                } else if unsolicited && p.len() == 1 && p[0] <= state.max_volume {
+                    state.volume = p[0];
+                }
+            }
+            opcode::QUERY_EQ_PRESET if !p.is_empty() => {
+                if let Ok(label) = decode_eq_preset_label(p, model) {
+                    state.eq_preset = label.into();
+                }
+            }
+            opcode::SET_EQ_PRESET if unsolicited && p.len() == 1 => {
+                if let Ok(label) = decode_eq_preset_label(p, model) {
+                    state.eq_preset = label.into();
+                }
+            }
+            opcode::QUERY_CUSTOM_EQ if p.len() >= 2 => {
+                if let Ok(eq) = decode_custom_eq(p) {
+                    state.custom_eq = eq;
+                }
+            }
+            opcode::QUERY_LDAC if !p.is_empty() => {
+                if let Ok(mode) = decode_ldac(p) {
+                    state.ldac_mode = mode.label().into();
+                }
+            }
+            opcode::QUERY_CODEC_M90 if !p.is_empty() => {
+                if let Ok(mode) = decode_codec_m90(p) {
+                    state.ldac_mode = mode.label().into();
+                }
+            }
+            opcode::SET_CODEC_M90 if p.len() >= 2 && p[0] == 0x0F => {
+                if let Ok(mode) = LdacMode::from_u8(p[1]) {
+                    state.ldac_mode = mode.label().into();
+                }
+            }
+            opcode::QUERY_PROMPT_TONE if !p.is_empty() => {
+                if let Ok(en) = decode_prompt_tone(p) {
+                    state.prompt_tone = en;
+                }
+            }
+            opcode::QUERY_SMART_LIGHT | opcode::SET_SMART_LIGHT if p.len() >= 3 => {
+                if let Ok((t, s)) = decode_smart_light(p) {
+                    state.smart_light_timer = t.label().into();
+                    state.smart_light_sensitivity = s.label().into();
+                }
+            }
+            opcode::QUERY_MULTIPOINT if !p.is_empty() => {
+                if let Ok(en) = decode_multipoint(p) {
+                    state.multipoint = en;
+                }
+            }
+            opcode::QUERY_POWER_SAVE if !p.is_empty() => {
+                if let Ok(en) = decode_power_save(p) {
+                    state.power_save = en;
+                }
+            }
+            opcode::QUERY_TIMED_OFF if !p.is_empty() => {
+                if let Ok(mins) = decode_timed_off(p) {
+                    state.timed_off_minutes = mins;
+                }
+            }
+            opcode::QUERY_A2DP_STATE if !p.is_empty() => {
+                if let Ok((code, label)) = decode_a2dp_state(p) {
+                    state.a2dp_state_code = Some(code);
+                    state.a2dp_state = label;
+                }
+            }
+            opcode::QUERY_AUDIO_DECODING if !p.is_empty() => {
+                if let Ok((code, label)) = decode_audio_decoding(p) {
+                    state.audio_decoding_code = Some(code);
+                    state.audio_decoding = label;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn send_frame(
+        &self,
+        raw_frame: &[u8],
+        expect_reply: bool,
+        timeout_secs: f64,
+        log_frame: bool,
+    ) -> Result<Option<Frame>, String> {
+        let (connected, demo_mode) = {
+            let st = self.state.lock().unwrap();
+            (st.connected, st.demo_mode)
+        };
+        if !connected {
+            return Err("Speaker is not connected over BLE.".into());
+        }
+
+        let req = parse_frame(raw_frame).map_err(|e| e.to_string())?;
+        let _guard = self.cmd_lock.lock().await;
+
+        if log_frame {
+            let log_entry = self.record_log("TX", raw_frame, describe_frame(&req));
+            if let Ok(val) = serde_json::to_value(&log_entry) {
+                self.emit("frame_log", val);
+            }
+        }
+
+        if demo_mode {
+            let replies = {
+                let mut sim_guard = self.sim.lock().unwrap();
+                let sim = sim_guard
+                    .as_mut()
+                    .ok_or_else(|| "Demo simulator is not initialized.".to_string())?;
+                sim.handle_request(raw_frame)
+            };
+            let mut last_frame: Option<Frame> = None;
+            for reply_bytes in replies {
+                let parsed = self.reassembler.lock().unwrap().feed(&reply_bytes);
+                for frame in parsed {
+                    if log_frame {
+                        let rx_entry = self.record_log("RX", &frame.raw, describe_frame(&frame));
+                        if let Ok(val) = serde_json::to_value(&rx_entry) {
+                            self.emit("frame_log", val);
+                        }
+                    }
+                    {
+                        let mut st = self.state.lock().unwrap();
+                        Self::apply_frame_to_state(&mut st, &frame, false);
+                    }
+                    last_frame = Some(frame);
+                }
+            }
+            return Ok(last_frame);
+        }
+
+        let (peripheral, write_char) = {
+            let link_guard = self.link.lock().unwrap();
+            let l = link_guard
+                .as_ref()
+                .ok_or_else(|| "BLE client is disconnected.".to_string())?;
+            (l.peripheral.clone(), l.write_char.clone())
+        };
+
+        let pending_key = (req.magic, req.opcode);
+        let rx_opt = if expect_reply {
+            let (tx, rx) = oneshot::channel();
+            self.pending.lock().unwrap().insert(pending_key, tx);
+            Some(rx)
+        } else {
+            None
+        };
+
+        if let Err(e) = peripheral
+            .write(&write_char, raw_frame, WriteType::WithoutResponse)
+            .await
+        {
+            self.pending.lock().unwrap().remove(&pending_key);
+            return Err(format!("BLE GATT write failed: {e}"));
+        }
+
+        let Some(rx) = rx_opt else {
+            return Ok(None);
+        };
+
+        match tokio::time::timeout(Duration::from_secs_f64(timeout_secs), rx).await {
+            Ok(Ok(frame)) => Ok(Some(frame)),
+            Ok(Err(_)) => {
+                self.pending.lock().unwrap().remove(&pending_key);
+                Err(format!(
+                    "Waiter cancelled waiting for speaker reply to opcode 0x{:02X}",
+                    req.opcode
+                ))
+            }
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&pending_key);
+                Err(format!(
+                    "Timed out waiting for speaker reply to opcode 0x{:02X}",
+                    req.opcode
+                ))
+            }
+        }
+    }
+
+    pub async fn refresh_all(&self) -> Result<SpeakerState, String> {
+        let (connected, model) = {
+            let st = self.state.lock().unwrap();
+            (
+                st.connected,
+                SpeakerModel::from_str(&st.model).unwrap_or(SpeakerModel::M60),
+            )
+        };
+        if !connected {
+            return Ok(self.snapshot());
+        }
+
+        let mut queries = vec![
+            cmd_query_name(),
+            cmd_query_firmware(),
+            cmd_query_classic_mac(),
+            cmd_query_capabilities(),
+            cmd_query_input(),
+            cmd_query_volume(),
+            cmd_query_eq_preset(),
+            cmd_query_custom_eq(),
+            cmd_query_prompt_tone(),
+            cmd_query_a2dp_state(),
+            cmd_query_audio_decoding(),
+        ];
+        if model == SpeakerModel::M90 {
+            queries.extend([
+                cmd_query_codec_m90(),
+                cmd_query_sub_out(),
+                cmd_query_multipoint(),
+                cmd_query_power_save(),
+                cmd_query_timed_off(),
+            ]);
+        } else {
+            queries.extend([cmd_query_ldac(), cmd_query_smart_light()]);
+        }
+
+        for q in queries {
+            if let Err(e) = self.send_frame(&q, true, 3.0, true).await {
+                log::warn!("Query failed ({}): {}", to_hex_upper(&q), e);
+            }
+        }
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn sync_fast_state(&self) -> bool {
+        let (connected, input_settling, model) = {
+            let st = self.state.lock().unwrap();
+            (
+                st.connected,
+                st.input_settling,
+                SpeakerModel::from_str(&st.model).unwrap_or(SpeakerModel::M60),
+            )
+        };
+        if !connected || input_settling || self.cmd_lock.try_lock().is_err() {
+            return false;
+        }
+
+        let before = self.snapshot();
+        let mut queries = vec![
+            cmd_query_volume(),
+            cmd_query_input(),
+            cmd_query_eq_preset(),
+            cmd_query_audio_decoding(),
+        ];
+        {
+            let mut cycle = self.poll_cycle.lock().unwrap();
+            if *cycle % 5 == 0 {
+                queries.push(cmd_query_a2dp_state());
+                if model == SpeakerModel::M90 {
+                    queries.extend([
+                        cmd_query_sub_out(),
+                        cmd_query_multipoint(),
+                        cmd_query_power_save(),
+                        cmd_query_timed_off(),
+                    ]);
+                } else {
+                    queries.push(cmd_query_smart_light());
+                }
+            }
+            *cycle += 1;
+        }
+
+        for q in queries {
+            if !self.state.lock().unwrap().connected {
+                return false;
+            }
+            let _ = self.send_frame(&q, true, 2.0, false).await;
+        }
+
+        let after = self.snapshot();
+        if after != before {
+            self.emit_state();
+            return true;
+        }
+        false
+    }
+
+    pub async fn set_volume(&self, level: i32) -> Result<SpeakerState, String> {
+        let model = self.current_model();
+        let max_v = {
+            let st = self.state.lock().unwrap();
+            if st.max_volume > 0 {
+                st.max_volume
+            } else {
+                model.max_volume()
+            }
+        };
+        let clamped = level.clamp(0, max_v as i32) as u8;
+        let frame = cmd_set_volume(clamped, max_v).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        self.state.lock().unwrap().volume = clamped;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn step_volume(&self, delta: i32) -> Result<SpeakerState, String> {
+        let cur = self.state.lock().unwrap().volume as i32;
+        self.set_volume(cur + delta).await
+    }
+
+    pub async fn set_input(self: &Arc<Self>, source: &str) -> Result<SpeakerState, String> {
+        let model = self.current_model();
+        let (code, label) = match model {
+            SpeakerModel::M90 => {
+                let s = M90InputSource::from_str(source).map_err(|e| e.to_string())?;
+                (s as u8, s.label())
+            }
+            SpeakerModel::M60 => {
+                let s = InputSource::from_str(source).map_err(|e| e.to_string())?;
+                (s as u8, s.label())
+            }
+        };
+
+        let frame = cmd_set_input_code(code, model);
+        self.send_frame(&frame, true, 4.0, true).await?;
+
+        let demo_mode = {
+            let mut st = self.state.lock().unwrap();
+            st.input_source = label.into();
+            st.input_settling = !st.demo_mode;
+            st.notice = Some(if st.demo_mode {
+                format!("Switched input to {}.", label.to_ascii_uppercase())
+            } else {
+                format!(
+                    "Switching input to {} (settling ~2.5s)...",
+                    label.to_ascii_uppercase()
+                )
+            });
+            st.demo_mode
+        };
+        self.emit_state();
+
+        if demo_mode {
+            let _ = self.send_frame(&cmd_query_input(), true, 4.0, true).await;
+            let _ = self
+                .send_frame(&cmd_query_audio_decoding(), true, 4.0, true)
+                .await;
+            let _ = self
+                .send_frame(&cmd_query_a2dp_state(), true, 4.0, true)
+                .await;
+            self.emit_state();
+        } else {
+            let mut tasks = self.tasks.lock().unwrap();
+            if let Some(prev) = tasks.settle.take() {
+                prev.abort();
+            }
+            let self_settle = Arc::clone(self);
+            tasks.settle = Some(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(2600)).await;
+                if self_settle.state.lock().unwrap().connected {
+                    let _ = self_settle
+                        .send_frame(&cmd_query_input(), true, 3.0, true)
+                        .await;
+                    let _ = self_settle
+                        .send_frame(&cmd_query_audio_decoding(), true, 3.0, true)
+                        .await;
+                    let _ = self_settle
+                        .send_frame(&cmd_query_a2dp_state(), true, 3.0, true)
+                        .await;
+                    {
+                        let mut st = self_settle.state.lock().unwrap();
+                        st.input_settling = false;
+                        st.notice = None;
+                    }
+                    self_settle.emit_state();
+                }
+            }));
+        }
+
+        Ok(self.snapshot())
+    }
+
+    pub async fn send_playback(&self, action: &str) -> Result<SpeakerState, String> {
+        let act = PlaybackAction::from_str(action).map_err(|e| e.to_string())?;
+        self.send_frame(&cmd_playback(act), false, 4.0, true).await?;
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_eq_preset(&self, preset: &str) -> Result<SpeakerState, String> {
+        let model = self.current_model();
+        let (code, label, is_custom) = match model {
+            SpeakerModel::M90 => {
+                let p = M90EqPreset::from_str(preset).map_err(|e| e.to_string())?;
+                (p as u8, p.label(), p == M90EqPreset::Custom)
+            }
+            SpeakerModel::M60 => {
+                let p = EqPreset::from_str(preset).map_err(|e| e.to_string())?;
+                (p as u8, p.label(), p == EqPreset::Customized)
+            }
+        };
+        self.send_frame(&cmd_set_eq_preset_code(code), true, 4.0, true)
+            .await?;
+        self.state.lock().unwrap().eq_preset = label.into();
+        let _ = self.send_frame(&cmd_query_eq_preset(), true, 4.0, true).await;
+        if is_custom {
+            let _ = self.send_frame(&cmd_query_custom_eq(), true, 4.0, true).await;
+        }
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    async fn ensure_customized_preset(&self) -> Result<(), String> {
+        let (model, cur_preset) = {
+            let st = self.state.lock().unwrap();
+            (
+                SpeakerModel::from_str(&st.model).unwrap_or(SpeakerModel::M60),
+                st.eq_preset.clone(),
+            )
+        };
+        let (code, target_label) = match model {
+            SpeakerModel::M90 => (M90EqPreset::Custom as u8, M90EqPreset::Custom.label()),
+            SpeakerModel::M60 => (EqPreset::Customized as u8, EqPreset::Customized.label()),
+        };
+        if cur_preset != target_label {
+            self.send_frame(&cmd_set_eq_preset_code(code), true, 4.0, true)
+                .await?;
+            self.state.lock().unwrap().eq_preset = target_label.into();
+        }
+        Ok(())
+    }
+
+    pub async fn set_custom_eq_band(
+        &self,
+        index: u8,
+        gain_db: f64,
+        freq: Option<u16>,
+        q_raw: Option<u8>,
+    ) -> Result<SpeakerState, String> {
+        let model = self.current_model();
+        let max_idx: u8 = if model == SpeakerModel::M90 { 8 } else { 5 };
+        if index > max_idx {
+            return Err(format!(
+                "{} custom EQ supports band indices 0..{max_idx}",
+                model.as_str().to_ascii_uppercase()
+            ));
+        }
+
+        self.ensure_customized_preset().await?;
+
+        let updated = {
+            let mut st = self.state.lock().unwrap();
+            if st.custom_eq.bands.len() <= max_idx as usize {
+                st.custom_eq.bands = default_custom_eq_bands(model);
+            }
+            let cur = &st.custom_eq.bands[index as usize];
+            EqBand::from_db(
+                index,
+                freq.unwrap_or(cur.freq),
+                gain_db,
+                q_raw.unwrap_or(cur.q_raw),
+                cur.filter_raw,
+            )
+        };
+
+        let frame = cmd_set_custom_eq_band(&updated, model).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        self.state.lock().unwrap().custom_eq.bands[index as usize] = updated;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn apply_custom_eq_all(
+        &self,
+        bands: Vec<CustomEqBandInput>,
+        name: Option<String>,
+    ) -> Result<SpeakerState, String> {
+        let model = self.current_model();
+        let max_idx: u8 = if model == SpeakerModel::M90 { 8 } else { 5 };
+        self.ensure_customized_preset().await?;
+
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.custom_eq.bands.len() <= max_idx as usize {
+                st.custom_eq.bands = default_custom_eq_bands(model);
+            }
+        }
+
+        for item in bands {
+            if item.index > max_idx {
+                continue;
+            }
+            let updated = {
+                let st = self.state.lock().unwrap();
+                let cur = &st.custom_eq.bands[item.index as usize];
+                EqBand::from_db(
+                    item.index,
+                    item.freq.unwrap_or(cur.freq),
+                    item.gain_db,
+                    item.q_raw.unwrap_or(cur.q_raw),
+                    cur.filter_raw,
+                )
+            };
+            let frame = cmd_set_custom_eq_band(&updated, model).map_err(|e| e.to_string())?;
+            self.send_frame(&frame, true, 4.0, true).await?;
+            self.state.lock().unwrap().custom_eq.bands[item.index as usize] = updated;
+        }
+
+        if let Some(ref eq_name) = name {
+            let ts = Utc::now().timestamp().max(0) as u32;
+            let meta = cmd_set_custom_eq_meta(eq_name, ts);
+            self.send_frame(&meta, true, 4.0, true).await?;
+            self.state.lock().unwrap().custom_eq.name = eq_name.clone();
+        }
+
+        let _ = self.send_frame(&cmd_query_custom_eq(), true, 4.0, true).await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_smart_light(&self, timer: &str, sensitivity: &str) -> Result<SpeakerState, String> {
+        if self.current_model() == SpeakerModel::M90 {
+            return Err("Smart Touch Light settings apply only to Edifier M60.".into());
+        }
+        let t = SmartLightTimer::from_str(timer).map_err(|e| e.to_string())?;
+        let s = SmartLightSensitivity::from_str(sensitivity).map_err(|e| e.to_string())?;
+        self.send_frame(&cmd_set_smart_light(t, s), true, 4.0, true)
+            .await?;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.smart_light_timer = t.label().into();
+            st.smart_light_sensitivity = s.label().into();
+        }
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_prompt_tone(&self, enabled: bool) -> Result<SpeakerState, String> {
+        self.send_frame(&cmd_set_prompt_tone(enabled), true, 4.0, true)
+            .await?;
+        self.state.lock().unwrap().prompt_tone = enabled;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_ldac(&self, mode: &str) -> Result<SpeakerState, String> {
+        let m = LdacMode::from_str(mode).map_err(|e| e.to_string())?;
+        let model = self.current_model();
+        self.state.lock().unwrap().ldac_mode = m.label().into();
+
+        if model == SpeakerModel::M90 {
+            let notice = match self
+                .send_frame(&cmd_set_codec_m90(m, 0x00), true, 3.0, true)
+                .await
+            {
+                Ok(_) => {
+                    let _ = self.send_frame(&cmd_query_codec_m90(), true, 2.0, true).await;
+                    "M90 LDAC codec preference sent. Note: changing LDAC mode may restart the speaker's Bluetooth link."
+                }
+                Err(_) => "M90 LDAC command sent. Reconnect Bluetooth if the link restarted.",
+            };
+            self.state.lock().unwrap().notice = Some(notice.into());
+            self.emit_state();
+            return Ok(self.snapshot());
+        }
+
+        let notice = match self.send_frame(&cmd_set_ldac(m), true, 3.0, true).await {
+            Ok(_) => {
+                let _ = self.send_frame(&cmd_query_ldac(), true, 2.0, true).await;
+                let _ = self
+                    .send_frame(&cmd_query_smart_light(), true, 2.0, true)
+                    .await;
+                "LDAC preference updated. Note: smart-light sensitivity may reset after LDAC changes."
+            }
+            Err(_) => {
+                "LDAC command sent. The M60 may drop Bluetooth briefly to apply the codec; reconnect via Bluetooth if the link closed."
+            }
+        };
+        self.state.lock().unwrap().notice = Some(notice.into());
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_sub_out(&self, level: &str) -> Result<SpeakerState, String> {
+        if self.current_model() != SpeakerModel::M90 {
+            return Err("Sub Out level control is only supported on Edifier M90.".into());
+        }
+        let lvl = SubOutLevel::from_str(level).map_err(|e| e.to_string())?;
+        self.send_frame(&cmd_set_sub_out(lvl), true, 4.0, true)
+            .await?;
+        self.state.lock().unwrap().sub_out_level = lvl.label().into();
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_multipoint(&self, enabled: bool) -> Result<SpeakerState, String> {
+        if self.current_model() != SpeakerModel::M90 {
+            return Err("Bluetooth multipoint is only supported on Edifier M90.".into());
+        }
+        self.send_frame(&cmd_set_multipoint(enabled), true, 4.0, true)
+            .await?;
+        let _ = self
+            .send_frame(&cmd_query_multipoint(), true, 4.0, true)
+            .await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_power_save(&self, enabled: bool) -> Result<SpeakerState, String> {
+        if self.current_model() != SpeakerModel::M90 {
+            return Err("Power-save mode is only supported on Edifier M90.".into());
+        }
+        self.send_frame(&cmd_set_power_save(enabled), true, 4.0, true)
+            .await?;
+        let _ = self
+            .send_frame(&cmd_query_power_save(), true, 4.0, true)
+            .await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_timed_off(&self, minutes: u16) -> Result<SpeakerState, String> {
+        if self.current_model() != SpeakerModel::M90 {
+            return Err("Timed power-off is only supported on Edifier M90.".into());
+        }
+        let frame = if minutes == 0 {
+            cmd_cancel_timed_off()
+        } else {
+            cmd_set_timed_off(minutes)
+        };
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self
+            .send_frame(&cmd_query_timed_off(), true, 4.0, true)
+            .await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn power_off_device(&self) -> Result<SpeakerState, String> {
+        if self.current_model() != SpeakerModel::M90 {
+            return Err("Remote BLE shutdown (0xCE) is only supported on Edifier M90.".into());
+        }
+        let _ = self
+            .send_frame(&cmd_power_off_device(), false, 4.0, true)
+            .await;
+        if self.state.lock().unwrap().demo_mode {
+            self.state.lock().unwrap().notice = Some(
+                "Sent M90 shutdown command (0xCE) to emulator. On real hardware, the speaker powers off immediately."
+                    .into(),
+            );
+            self.emit_state();
+            return Ok(self.snapshot());
+        }
+        let mut st = self.disconnect().await;
+        st.notice = Some("Sent shutdown command (0xCE) to Edifier M90.".into());
+        self.state.lock().unwrap().notice = st.notice.clone();
+        self.emit_state();
+        Ok(st)
+    }
+
+    pub async fn rename_device(&self, name: &str) -> Result<SpeakerState, String> {
+        let frame = cmd_set_name(name).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self.send_frame(&cmd_query_name(), true, 4.0, true).await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn disconnect_bt_audio(&self) -> Result<SpeakerState, String> {
+        let _ = self
+            .send_frame(&cmd_disconnect_bt_audio(), false, 4.0, true)
+            .await;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.a2dp_state = "closed".into();
+            st.a2dp_state_code = Some(0x03);
+            st.notice = Some(
+                "Sent Bluetooth audio disconnect (0xCD). Reconnect from OS Bluetooth settings when needed."
+                    .into(),
+            );
+        }
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn send_raw_hex(
+        &self,
+        hex_str: &str,
+        expect_reply: bool,
+        auto_checksum: bool,
+    ) -> Result<RawHexResponse, String> {
+        let cleaned: String = hex_str
+            .replace(',', " ")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if cleaned.is_empty() || cleaned.len() % 2 != 0 {
+            return Err("Raw hex input must contain an even number of hex nibbles.".into());
+        }
+        let mut raw = Vec::with_capacity(cleaned.len() / 2);
+        for i in (0..cleaned.len()).step_by(2) {
+            let byte = u8::from_str_radix(&cleaned[i..i + 2], 16)
+                .map_err(|_| format!("Invalid hex byte {:?}", &cleaned[i..i + 2]))?;
+            raw.push(byte);
+        }
+        if auto_checksum {
+            if raw.len() < 5 {
+                return Err(ProtocolError::Invalid(
+                    "Need at least 5 bytes (AA EC OP LEN_HI LEN_LO) to append checksum.".into(),
+                )
+                .to_string());
+            }
+            raw.push(compute_checksum(&raw));
+        }
+
+        let reply = self.send_frame(&raw, expect_reply, 3.0, true).await?;
+        self.emit_state();
+        Ok(RawHexResponse {
+            sent_hex: to_hex_upper(&raw),
+            reply_hex: reply.map(|f| f.hex_str()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn demo_m60_controls_and_physical_button_sync() {
+        let ctrl = BleController::new();
+        let st = ctrl.set_demo_mode(true, "m60").await.unwrap();
+        assert!(st.connected);
+        assert!(st.demo_mode);
+        assert_eq!(st.model, "m60");
+        assert_eq!(st.max_volume, 16);
+
+        let st = ctrl.set_volume(12).await.unwrap();
+        assert_eq!(st.volume, 12);
+
+        let st = ctrl.set_input("aux").await.unwrap();
+        assert_eq!(st.input_source, "aux");
+
+        let st = ctrl.set_custom_eq_band(2, 2.5, Some(1000), None).await.unwrap();
+        assert_eq!(st.eq_preset, "customized");
+        assert!((st.custom_eq.bands[2].gain_db - 2.5).abs() < 0.01);
+
+        // Simulate physical volume knob / source change inside device
+        {
+            let mut guard = ctrl.sim.lock().unwrap();
+            let sim = guard.as_mut().unwrap();
+            sim.volume = 5;
+            sim.input_code = InputSource::Bluetooth as u8;
+        }
+        assert!(ctrl.sync_fast_state().await);
+        let synced = ctrl.snapshot();
+        assert_eq!(synced.volume, 5);
+        assert_eq!(synced.input_source, "bluetooth");
+
+        let raw = ctrl
+            .send_raw_hex("AA EC 66 00 00", true, true)
+            .await
+            .unwrap();
+        assert_eq!(raw.sent_hex, "AA EC 66 00 00 FC");
+        assert!(raw.reply_hex.is_some());
+    }
+
+    #[tokio::test]
+    async fn demo_m90_exclusive_controls_and_guards() {
+        let ctrl = BleController::new();
+        let st = ctrl.set_demo_mode(true, "m90").await.unwrap();
+        assert_eq!(st.model, "m90");
+        assert_eq!(st.max_volume, 50);
+        assert_eq!(st.custom_eq.bands.len(), 9);
+
+        let st = ctrl.set_volume(38).await.unwrap();
+        assert_eq!(st.volume, 38);
+
+        let st = ctrl.set_input("hdmi").await.unwrap();
+        assert_eq!(st.input_source, "hdmi");
+
+        let st = ctrl.set_sub_out("high").await.unwrap();
+        assert_eq!(st.sub_out_level, "high");
+
+        let st = ctrl.set_multipoint(true).await.unwrap();
+        assert!(st.multipoint);
+
+        let st = ctrl.set_power_save(false).await.unwrap();
+        assert!(!st.power_save);
+
+        let st = ctrl.set_timed_off(45).await.unwrap();
+        assert_eq!(st.timed_off_minutes, 45);
+
+        let st = ctrl.set_timed_off(0).await.unwrap();
+        assert_eq!(st.timed_off_minutes, 0);
+
+        // Smart light is M60-only
+        assert!(ctrl.set_smart_light("10s", "general").await.is_err());
+
+        // Switch back to M60 -> M90 controls rejected
+        let _ = ctrl.set_demo_mode(true, "m60").await.unwrap();
+        assert!(ctrl.set_sub_out("low").await.is_err());
+        assert!(ctrl.set_multipoint(true).await.is_err());
+    }
+}

@@ -2,7 +2,7 @@
 
 > **AI Disclaimer:** This project was built using AI assistance. It is an unofficial community tool for the **Edifier M60** and **Edifier M90** speakers, is not affiliated with or endorsed by Edifier, and is provided as-is without warranty.
 
-A cross-platform (**Windows & Linux**) desktop application to control your **Edifier M60** and **Edifier M90** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
+A native cross-platform (**Windows, macOS & Linux**) desktop application powered by **Rust + Tauri v2** to control your **Edifier M60** and **Edifier M90** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
 
 ## Screenshots
 
@@ -14,6 +14,7 @@ A cross-platform (**Windows & Linux**) desktop application to control your **Edi
 
 ## Features
 
+- **Native Desktop App (Rust + Tauri v2)**: Native WebView window with system tray icon (left-click restores/focuses existing window without opening duplicates, close minimizes to tray), single-instance lock, and zero browser popups or localhost ports.
 - **Full Edifier M60 & M90 BLE Control Protocol** (auto-detected via GATT service UUID `4809f601-...` for M60 or `48094503-...` for M90):
   - **Hardware Volume**: `0–16` on M60 / `0–50` on M90 with step meter, mute toggle, fine slider, and automatic live sync when changed physically on the speaker
   - **Input Source Switching**:
@@ -37,8 +38,9 @@ A cross-platform (**Windows & Linux**) desktop application to control your **Edi
   - **Bluetooth Prompt Tone (`0x86` / `0x87`)**: On / Off
   - **LDAC Codec Preference**: M60 (`0x48` / `0x49`) & M90 (`0x91` / `0x92`) — Off, 44.1/48 kHz, 96 kHz
   - **Device Management**: Read firmware, Classic BT MAC, capabilities (`0xD8`), rename speaker (`0xCA`, max 35 UTF-8 bytes), disconnect BT audio (`0xCD`, M60), and two built-in emulators (**Demo Mode: M60** / **Demo Mode: M90**)
-- **USB-C Audio Integration (Windows & Linux)**:
+- **USB-C Audio Integration (Windows, macOS & Linux)**:
   - **Windows**: Automatically detects active `EDIFIER M60` / `EDIFIER M90` USB WASAPI endpoints (`VID 2D99`), controls Windows volume/mute, provides a **100% Bit-Perfect** lock, and offers opt-in global Volume Key sync (`RegisterHotKey`).
+  - **macOS**: Detects Edifier USB hardware (`system_profiler`) and controls output device volume/mute via CoreAudio (`osascript`).
   - **Linux**: Detects Edifier USB hardware (`VID 2d99`) via `/sys/bus/usb/devices` and controls the USB audio sink via `pactl` (PipeWire / PulseAudio).
 - **Auto-Update & Repo Move Detection**:
   - **Check for Updates** is **ON by default** inside the **3-dot menu** (`⋮`) and checks GitHub Releases automatically on startup.
@@ -46,20 +48,34 @@ A cross-platform (**Windows & Linux**) desktop application to control your **Edi
   - If the GitHub repository changes name or cannot be found (`301` / `404`), the app alerts you and recommends looking up **Edifier Desktop** on GitHub so you don't mistake a renamed repo for a broken updater.
 - **Universal "Don't show again" Alerts**:
   - Every alert banner and confirmation modal includes a **Don't show again** option (and you can restore hidden alerts anytime from the **3-dot menu**).
-- **System Tray, Matching Taskbar Icon & Start at Login**:
-  - Launches in a Chromium/Edge `--app` window with a matching speaker icon and system tray controls.
-  - Includes **Start with Windows** (Registry `HKCU\...\Run`) / **Start at Login** (Linux XDG `~/.config/autostart/`), launching quietly in the system tray (`--background`).
+- **Start at Login**:
+  - **Windows**: Registry `HKCU\...\Run` (`--background` starts minimized in tray)
+  - **macOS**: LaunchAgent plist (`~/Library/LaunchAgents/com.droid567492.edifierdesktop.plist`)
+  - **Linux**: XDG autostart (`~/.config/autostart/edifier-desktop.desktop`)
 
 ## Installation
 
 Download the package for your OS from the [Releases](https://github.com/Droid567492/EdifierDesktop/releases) page:
 
 ### Windows
-- **Installer (`EdifierDesktop-v*-win64-setup.exe`)**: Standard Windows installer (`%LOCALAPPDATA%\Programs\EdifierDesktop`, Start Menu/Desktop shortcuts, uninstaller, and optional Start with Windows).
-- **Portable (`EdifierDesktop-v*-win64-portable.exe`)**: Single portable `.exe` — run directly with no installation required.
+- **Installer (`EdifierDesktop-v*-win64-setup.exe`)**: Standard NSIS Windows installer (`%LOCALAPPDATA%\Edifier Desktop`, Start Menu/Desktop shortcuts, uninstaller, and optional Start with Windows).
+- **Portable (`EdifierDesktop-v*-win64-portable.exe`)**: Single native `.exe` — run directly with no installation required.
+
+### macOS (Apple Silicon & Intel, macOS 12+)
+- **Homebrew Cask** (zero-cost unsigned/ad-hoc build):
+  Download `edifier-desktop.rb` from the release assets (or tap it) and install with `--no-quarantine`:
+  ```bash
+  brew install --cask --no-quarantine ./edifier-desktop.rb
+  ```
+- **DMG (`EdifierDesktop-v*-macos-universal.dmg`)**:
+  Drag **Edifier Desktop.app** into `/Applications`. Because the release binary is ad-hoc signed (no paid Apple Developer ID certificate), clear Gatekeeper quarantine once before opening:
+  ```bash
+  xattr -cr "/Applications/Edifier Desktop.app"
+  ```
+  Allow **Bluetooth** permission in **System Settings → Privacy & Security → Bluetooth** when prompted.
 
 ### Linux (x86_64)
-Native packages install to `/opt/edifier-desktop` with a `/usr/bin/edifier-desktop` launcher, desktop entry, and icon. Auto-update uses the same package format you installed.
+Native packages install the WebKitGTK + Rust native app with a `/usr/bin/edifier-desktop` launcher, desktop entry, and icon:
 
 - **Debian / Ubuntu / Mint / Pop!_OS (`edifier-desktop_*_amd64.deb`)**:
   ```bash
@@ -77,20 +93,20 @@ Native packages install to `/opt/edifier-desktop` with a `/usr/bin/edifier-deskt
   ```bash
   sudo pacman -U ./edifier-desktop-*-x86_64.pkg.tar.zst
   ```
+- **AppImage (`EdifierDesktop-v*-linux-x86_64.AppImage`)**:
+  ```bash
+  chmod +x EdifierDesktop-v*-linux-x86_64.AppImage
+  ./EdifierDesktop-v*-linux-x86_64.AppImage
+  ```
 - **Portable Archive (`edifier-desktop-v*-linux-x86_64.tar.gz`)**:
   ```bash
   tar -xzf edifier-desktop-v*-linux-x86_64.tar.gz
   cd edifier-desktop-v*-linux-x86_64
   ./install.sh   # optional per-user install (see locations below)
   ```
-  When run, `./install.sh` installs only for the current user (`$HOME`) into:
-  - `~/.local/share/edifier-desktop/` (application bundle)
-  - `~/.local/bin/edifier-desktop` (symlink to launcher)
-  - `~/.local/share/applications/edifier-desktop.desktop` (menu entry)
-  - `~/.local/share/icons/hicolor/256x256/apps/edifier-desktop.png` (app icon)
-  Run `~/.local/share/edifier-desktop/uninstall.sh` to remove all four.
+  When run, `./install.sh` installs only for the current user (`$HOME`) into `~/.local/share/edifier-desktop/`, `~/.local/bin/edifier-desktop`, `~/.local/share/applications/edifier-desktop.desktop`, and `~/.local/share/icons/hicolor/256x256/apps/edifier-desktop.png`. Run `~/.local/share/edifier-desktop/uninstall.sh` to remove all four.
 
-  *Linux notes*: Requires BlueZ (`bluetoothd`) for BLE, `pulseaudio-utils` or `pipewire-pulse` (`pactl`) for USB-C volume sync, and a Chromium-based browser (`chromium` / `google-chrome` / `microsoft-edge`) for `--app` window mode (falls back to default browser otherwise).
+  *Linux notes*: Requires BlueZ (`bluetoothd`) for BLE, `libwebkit2gtk-4.1` for the native window, and `pulseaudio-utils` or `pipewire-pulse` (`pactl`) for USB-C volume sync.
 
 ## How Bluetooth & USB-C Work on the Edifier M60 / M90
 
@@ -104,21 +120,23 @@ Over **USB-C** (Edifier USB VID `0x2D99`, e.g. `PID 0xA094` on M60), the speaker
 
 ## Building from Source
 
+Prerequisites: **Rust (1.77+)**, **Node.js (20+)**, and platform WebView/MSVC dependencies ([Tauri v2 Prerequisites](https://v2.tauri.app/start/prerequisites/)).
+
 ```powershell
-# Run backend tests
-.\.venv\Scripts\python.exe -m pytest backend\tests -v
+# Install frontend deps & build UI
+Push-Location frontend; npm ci; npm run build; Pop-Location
 
-# Build Windows portable EXE (and Inno Setup installer if ISCC.exe is installed)
-.\build_release.ps1
+# Run Rust protocol, simulator, store, USB & updater tests
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# Build native release app & installer
+npm --prefix frontend run tauri build
 ```
 
-On Linux:
+On Arch Linux:
 ```bash
-bash installer/linux/build_linux.sh   # .deb + portable .tar.gz (Debian/Ubuntu host, needs dpkg-deb)
-bash installer/linux/build_rpm.sh     # .rpm (Fedora/openSUSE host, needs rpm-build)
-bash installer/linux/build_arch.sh    # .pkg.tar.zst (Arch host, needs base-devel/makepkg)
+bash installer/linux/build_arch.sh
 ```
-Set `PYTHON=/path/to/venv/bin/python` to build with a virtual environment.
 
 ## Feature Requests & Bug Reports
 
@@ -134,5 +152,3 @@ This project builds on community reverse-engineering and prior open-source work 
 
 - **[`kralonur/edifier-speakers-ble`](https://github.com/kralonur/edifier-speakers-ble)** — Thank you for reverse-engineering and documenting both the Edifier M60 (`docs/edifier-m60-ble.md`) and Edifier M90 (`docs/edifier-m90-ble.md`) BLE protocols (GATT service/characteristic UUIDs, `AA EC` / `BB EC` / `AA ED` / `CC EC` frame structures, opcodes, 6-band and 9-band EQ layouts, Sub Out, multipoint, power-save/timed-off, smart light, LDAC quirks, and firmware behavior) that power this app's communication layer.
 - **[`Spectra456/edifier-m60-controller`](https://github.com/Spectra456/edifier-m60-controller)** — Thank you for pioneering the Windows USB-C + BLE hardware volume workflow (using `RegisterHotKey` to drive the speaker hardware amp while keeping Windows USB digital audio at 100%).
-
-

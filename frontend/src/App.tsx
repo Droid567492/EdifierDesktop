@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { AlertTriangle, Download, ExternalLink, Info, Search } from 'lucide-react'
 import { api } from './api'
 import { AlertBanner } from './components/AlertBanner'
@@ -92,13 +93,13 @@ const INITIAL_SETTINGS: AppSettings = {
   lock_usb_volume_on_sync: true,
   auto_check_updates: true,
   dismissed_alerts: [],
-  app_version: '1.3.2',
+  app_version: '2.0.0',
   platform: 'win32',
 }
 
 const INITIAL_UPDATE: UpdateState = {
   status: 'idle',
-  current_version: '1.3.2',
+  current_version: '2.0.0',
   latest_version: null,
   release_url: null,
   release_notes: null,
@@ -125,7 +126,6 @@ export default function App() {
   const [toastError, setToastError] = useState<string | null>(null)
   const [manualUpdateCheck, setManualUpdateCheck] = useState(false)
   const [sessionHiddenAlerts, setSessionHiddenAlerts] = useState<string[]>([])
-  const wsRef = useRef<WebSocket | null>(null)
 
   const applySnapshot = useCallback((snap: AppSnapshot) => {
     setBle(snap.ble_state)
@@ -138,58 +138,51 @@ export default function App() {
 
   useEffect(() => {
     let active = true
-    let retryTimer: number | undefined
+    const unlisteners: UnlistenFn[] = []
 
-    api
-      .getState()
-      .then((snap) => {
-        if (active) applySnapshot(snap)
-      })
-      .catch(() => {})
-
-    const connectWs = () => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws`)
-      wsRef.current = ws
-
-      ws.onopen = () => {
-        if (active) setWsConnected(true)
+    const init = async () => {
+      try {
+        const snap = await api.getState()
+        if (active) {
+          applySnapshot(snap)
+          setWsConnected(true)
+        }
+      } catch {
+        // ignore startup fetch errors
       }
-      ws.onclose = () => {
-        if (!active) return
-        setWsConnected(false)
-        retryTimer = window.setTimeout(connectWs, 2000)
-      }
-      ws.onmessage = (evt) => {
-        try {
-          const msg = JSON.parse(evt.data) as { type: string; data: unknown }
-          if (msg.type === 'snapshot') {
-            applySnapshot(msg.data as AppSnapshot)
-          } else if (msg.type === 'ble_state') {
-            setBle(msg.data as BleState)
-          } else if (msg.type === 'usb_state') {
-            setUsb(msg.data as UsbState)
-          } else if (msg.type === 'settings') {
-            setSettings(msg.data as AppSettings)
-          } else if (msg.type === 'update_state') {
-            setUpdateState(msg.data as UpdateState)
-          } else if (msg.type === 'saved_eq_presets') {
-            const d = msg.data as { presets: SavedEqPreset[] }
-            setSavedPresets(d.presets)
-          } else if (msg.type === 'frame_log') {
-            setLogs((prev) => [...prev.slice(-199), msg.data as FrameLogEntry])
-          }
-        } catch {
-          // ignore malformed event
+
+      const register = async <T,>(eventName: string, handler: (payload: T) => void) => {
+        const unlisten = await listen<T>(eventName, (event) => {
+          if (active) handler(event.payload)
+        })
+        if (!active) {
+          unlisten()
+        } else {
+          unlisteners.push(unlisten)
         }
       }
+
+      await Promise.all([
+        register<BleState>('ble_state', (data) => setBle(data)),
+        register<UsbState>('usb_state', (data) => setUsb(data)),
+        register<AppSettings>('settings', (data) => setSettings(data)),
+        register<UpdateState>('update_state', (data) => setUpdateState(data)),
+        register<{ presets: SavedEqPreset[] }>('saved_eq_presets', (data) =>
+          setSavedPresets(data.presets),
+        ),
+        register<FrameLogEntry>('frame_log', (data) =>
+          setLogs((prev) => [...prev.slice(-199), data]),
+        ),
+      ])
+      if (active) setWsConnected(true)
     }
 
-    connectWs()
+    void init()
     return () => {
       active = false
-      window.clearTimeout(retryTimer)
-      wsRef.current?.close()
+      for (const unlisten of unlisteners) {
+        unlisten()
+      }
     }
   }, [applySnapshot])
 

@@ -16,58 +16,44 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Create venv and install Python dependencies
-        shell: pwsh
-        run: |
-          python -m venv .venv
-          .\.venv\Scripts\python.exe -m pip install --upgrade pip
-          .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt pyinstaller
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install frontend dependencies
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri'
+
+      - name: Install & build frontend assets
         working-directory: frontend
-        run: npm ci
+        run: |
+          npm ci
+          npm run build
 
-      - name: Run backend unit & integration tests
+      - name: Run Rust unit & simulator tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri v2 Windows binary & NSIS Setup
         shell: pwsh
-        run: .\.venv\Scripts\python.exe -m pytest backend\tests -v
+        run: .\frontend\node_modules\.bin\tauri.cmd build --bundles nsis
 
-      - name: Ensure Inno Setup 6 is installed
+      - name: Stage Windows release assets
         shell: pwsh
         run: |
-          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
-          }
-
-      - name: Build Windows portable EXE and Setup installer
-        shell: pwsh
-        run: .\build_release.ps1
-
-      - name: Smoke-test Windows installer and Start Menu shortcuts
-        shell: pwsh
-        run: |
-          # Pre-seed a broken legacy v1.2.0 uninstall registry entry to verify UsePreviousAppDir=no / UsePreviousGroup=no
-          $legacyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8D6D7A38-6A2F-4E9C-A7F1-5B90A7D30600}_is1'
-          New-Item -Path $legacyKey -Force | Out-Null
-          New-ItemProperty -Path $legacyKey -Name 'Inno Setup: Icon Group' -Value 'Edifier M60 / M90 Studio Control' -PropertyType String -Force | Out-Null
-          New-ItemProperty -Path $legacyKey -Name 'Inno Setup: App Path' -Value (Join-Path $env:LOCALAPPDATA 'Programs\EdifierM60Control') -PropertyType String -Force | Out-Null
-          $setup = Get-Item "dist\EdifierDesktop-v*-win64-setup.exe" | Select-Object -First 1
-          if (-not $setup) { throw "Setup installer not found" }
-          $proc = Start-Process -Wait -PassThru -FilePath $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"
-          if ($proc.ExitCode -ne 0) { throw "Installer exited with code $($proc.ExitCode)" }
-          $exe = Join-Path $env:LOCALAPPDATA "Programs\EdifierDesktop\EdifierDesktop.exe"
-          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Edifier Desktop\Edifier Desktop.lnk"
-          if (-not (Test-Path $exe)) { throw "Missing installed exe: $exe" }
-          if (-not (Test-Path $lnk)) { throw "Missing Start Menu shortcut: $lnk" }
+          $version = (Select-String -Path 'src-tauri\Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $portableSrc = 'src-tauri\target\release\edifier-desktop.exe'
+          $setupSrc = Get-ChildItem 'src-tauri\target\release\bundle\nsis\*-setup.exe' | Select-Object -First 1
+          if (-not (Test-Path $portableSrc)) { throw "Missing portable exe: $portableSrc" }
+          if (-not $setupSrc) { throw "Missing NSIS setup installer" }
+          Copy-Item $portableSrc "dist\EdifierDesktop-v${version}-win64-portable.exe"
+          Copy-Item $setupSrc.FullName "dist\EdifierDesktop-v${version}-win64-setup.exe"
+          Get-ChildItem dist
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
@@ -78,39 +64,119 @@ jobs:
             dist/EdifierDesktop-v*-win64-portable.exe
 
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install Linux build & tray system packages
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri'
+
+      - name: Install Linux Tauri & packaging system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y dpkg-dev libgirepository1.0-dev libcairo2-dev gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libdbus-1-dev \
+            libudev-dev \
+            pkg-config \
+            rpm
 
-      - name: Install Python dependencies
+      - name: Install & build frontend assets
+        working-directory: frontend
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt pyinstaller
+          npm ci
+          npm run build
 
-      - name: Run backend unit & integration tests
-        run: python -m pytest backend/tests -v
+      - name: Run Rust unit & simulator tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build Linux .deb installer and portable .tar.gz
+      - name: Build Tauri v2 Linux packages (.deb, .rpm, .AppImage)
+        run: ./frontend/node_modules/.bin/tauri build --bundles deb,rpm,appimage
+
+      - name: Stage Linux release artifacts & portable archive
         run: |
-          chmod +x installer/linux/build_linux.sh
-          bash installer/linux/build_linux.sh
-          dpkg-deb --info dist/edifier-desktop_*.deb
+          APP_VERSION="$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)"
+          mkdir -p dist
+
+          DEB_FILE="$(find src-tauri/target/release/bundle/deb -name '*.deb' | head -n1)"
+          RPM_FILE="$(find src-tauri/target/release/bundle/rpm -name '*.rpm' | head -n1)"
+          APPIMAGE_FILE="$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' | head -n1)"
+
+          cp "$DEB_FILE" "dist/edifier-desktop_${APP_VERSION}_amd64.deb"
+          cp "$RPM_FILE" "dist/edifier-desktop-${APP_VERSION}-1.x86_64.rpm"
+          cp "$APPIMAGE_FILE" "dist/EdifierDesktop-v${APP_VERSION}-linux-x86_64.AppImage"
+
+          STAGE="build/portable-linux/edifier-desktop-v${APP_VERSION}-linux-x86_64"
+          rm -rf build/portable-linux
+          mkdir -p "$STAGE"
+          cp src-tauri/target/release/edifier-desktop "$STAGE/edifier-desktop"
+          chmod +x "$STAGE/edifier-desktop"
+          cp src-tauri/icons/128x128@2x.png "$STAGE/edifier-desktop.png"
+          cp LICENSE "$STAGE/LICENSE"
+          cp README.md "$STAGE/README.md"
+
+          cat > "$STAGE/install.sh" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          APP_DIR="${HOME}/.local/share/edifier-desktop"
+          BIN_DIR="${HOME}/.local/bin"
+          DESK_DIR="${HOME}/.local/share/applications"
+          ICON_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
+          mkdir -p "$APP_DIR" "$BIN_DIR" "$DESK_DIR" "$ICON_DIR"
+          cp "${SRC_DIR}/edifier-desktop" "${APP_DIR}/edifier-desktop"
+          chmod +x "${APP_DIR}/edifier-desktop"
+          cp "${SRC_DIR}/uninstall.sh" "${APP_DIR}/uninstall.sh"
+          chmod +x "${APP_DIR}/uninstall.sh"
+          cp "${SRC_DIR}/edifier-desktop.png" "${ICON_DIR}/edifier-desktop.png"
+          ln -sf "${APP_DIR}/edifier-desktop" "${BIN_DIR}/edifier-desktop"
+          cat > "${DESK_DIR}/edifier-desktop.desktop" << DESK
+          [Desktop Entry]
+          Type=Application
+          Name=Edifier Desktop
+          Comment=Control Edifier M60 & M90 desktop speakers over Bluetooth LE and USB-C
+          Exec=${BIN_DIR}/edifier-desktop
+          Icon=edifier-desktop
+          Terminal=false
+          Categories=AudioVideo;Audio;Settings;
+          StartupWMClass=edifier-desktop
+          DESK
+          echo "Installed Edifier Desktop to ${APP_DIR}"
+          EOF
+          chmod +x "$STAGE/install.sh"
+
+          cat > "$STAGE/uninstall.sh" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          rm -rf "${HOME}/.local/share/edifier-desktop"
+          rm -f "${HOME}/.local/bin/edifier-desktop"
+          rm -f "${HOME}/.local/share/applications/edifier-desktop.desktop"
+          rm -f "${HOME}/.local/share/icons/hicolor/256x256/apps/edifier-desktop.png"
+          echo "Uninstalled Edifier Desktop."
+          EOF
+          chmod +x "$STAGE/uninstall.sh"
+
+          tar -C build/portable-linux -czf "dist/edifier-desktop-v${APP_VERSION}-linux-x86_64.tar.gz" "edifier-desktop-v${APP_VERSION}-linux-x86_64"
+          ls -lh dist/
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
@@ -118,65 +184,39 @@ jobs:
           name: linux-release-assets
           path: |
             dist/edifier-desktop_*_amd64.deb
+            dist/edifier-desktop-*.x86_64.rpm
+            dist/EdifierDesktop-v*-linux-x86_64.AppImage
             dist/edifier-desktop-v*-linux-x86_64.tar.gz
-
-  build-linux-rpm:
-    runs-on: ubuntu-latest
-    container: fedora:latest
-    steps:
-      - name: Install Fedora build packages
-        run: |
-          dnf install -y git python3 python3-pip python3-devel nodejs npm rpm-build binutils gcc findutils tar gzip bluez gtk3
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Create venv and install Python dependencies
-        run: |
-          python3 -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -r backend/requirements.txt pyinstaller
-
-      - name: Run backend unit & integration tests
-        run: .venv/bin/python -m pytest backend/tests -v
-
-      - name: Build native .rpm package
-        run: PYTHON="$PWD/.venv/bin/python" bash installer/linux/build_rpm.sh
-
-      - name: Smoke-test RPM install
-        run: |
-          dnf install -y ./dist/edifier-desktop-*.x86_64.rpm
-          test -x /usr/bin/edifier-desktop
-          test "$(cat /opt/edifier-desktop/.install-method)" = "linux_rpm"
-
-      - name: Upload RPM release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-rpm-assets
-          path: dist/edifier-desktop-*.x86_64.rpm
 
   build-linux-arch:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - name: Install Arch build packages
+      - name: Install Arch build & Tauri dependencies
         run: |
-          pacman -Syu --noconfirm base-devel git python python-pip nodejs npm gtk3 bluez zstd binutils
+          pacman -Syu --noconfirm \
+            base-devel git rustup nodejs npm webkit2gtk-4.1 gtk3 bluez zstd openssl dbus pkgconf
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Create venv and install Python dependencies
+      - name: Set up Rust stable toolchain
         run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install -r backend/requirements.txt pyinstaller
+          rustup default stable
+          rustc --version
+          cargo --version
 
-      - name: Run backend unit & integration tests
-        run: .venv/bin/python -m pytest backend/tests -v
+      - name: Install & build frontend assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust unit & simulator tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build native Arch package
-        run: PYTHON="$PWD/.venv/bin/python" bash installer/linux/build_arch.sh
+        run: bash installer/linux/build_arch.sh
 
       - name: Smoke-test Arch package install
         run: |
@@ -191,8 +231,62 @@ jobs:
           name: linux-arch-assets
           path: dist/edifier-desktop-*-x86_64.pkg.tar.zst
 
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Rust universal Apple targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri'
+
+      - name: Install & build frontend assets
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust unit & simulator tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri v2 macOS Universal (.app + .dmg)
+        run: ./frontend/node_modules/.bin/tauri build --target universal-apple-darwin --bundles app,dmg
+
+      - name: Stage macOS release assets & Homebrew Cask
+        run: |
+          APP_VERSION="$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)"
+          mkdir -p dist
+          DMG_FILE="$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -n1)"
+          APP_DIR="$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' | head -n1)"
+          cp "$DMG_FILE" "dist/EdifierDesktop-v${APP_VERSION}-macos-universal.dmg"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "dist/EdifierDesktop-v${APP_VERSION}-macos-universal.zip"
+          DMG_SHA="$(shasum -a 256 "dist/EdifierDesktop-v${APP_VERSION}-macos-universal.dmg" | awk '{print $1}')"
+          sed -e "s/version \".*\"/version \"${APP_VERSION}\"/" -e "s/sha256 :no_check/sha256 \"${DMG_SHA}\"/" installer/macos/edifier-desktop.rb > dist/edifier-desktop.rb
+          ls -lh dist/
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-assets
+          path: |
+            dist/EdifierDesktop-v*-macos-universal.dmg
+            dist/EdifierDesktop-v*-macos-universal.zip
+            dist/edifier-desktop.rb
+
   publish-release:
-    needs: [build-windows, build-linux, build-linux-rpm, build-linux-arch]
+    needs: [build-windows, build-linux, build-linux-arch, build-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -209,11 +303,12 @@ jobs:
           body: |
             > **Disclaimer:** This is an unofficial community tool for Edifier M60 & M90 speakers and was built using AI assistance. It is not affiliated with Edifier and is provided as-is.
 
-            ### Downloads
-            - **Windows Installer (`*-win64-setup.exe`)**: Recommended for Windows — installs shortcuts, uninstaller, and optional Start with Windows.
+            ### Downloads (Native Rust + Tauri v2)
+            - **Windows Installer (`*-win64-setup.exe`)**: Recommended for Windows — native app with WebView2, shortcuts, uninstaller, and optional Start with Windows.
             - **Windows Portable (`*-win64-portable.exe`)**: Standalone portable Windows executable.
+            - **macOS Universal (`*-macos-universal.dmg` / Homebrew Cask)**: Apple Silicon & Intel (`macos-12+`). Run `xattr -cr "/Applications/Edifier Desktop.app"` or pass `--no-quarantine` with Homebrew if Gatekeeper warns about unsigned apps.
             - **Linux Debian/Ubuntu/Mint/Pop!_OS (`*_amd64.deb`)**: `sudo apt install ./edifier-desktop_*_amd64.deb`
             - **Linux Fedora/RHEL/openSUSE (`*.x86_64.rpm`)**: `sudo dnf install ./edifier-desktop-*.x86_64.rpm` (openSUSE: `sudo zypper install --allow-unsigned-rpm ./edifier-desktop-*.x86_64.rpm`)
             - **Linux Arch/EndeavourOS/Manjaro/CachyOS (`*-x86_64.pkg.tar.zst`)**: `sudo pacman -U ./edifier-desktop-*-x86_64.pkg.tar.zst`
-            - **Linux Portable (`*-linux-x86_64.tar.gz`)**: Standalone bundle for any x86_64 Linux distro (includes `install.sh` / `uninstall.sh`).
+            - **Linux AppImage (`*-linux-x86_64.AppImage`)** & **Portable Archive (`*-linux-x86_64.tar.gz`)**
           files: release-files/*

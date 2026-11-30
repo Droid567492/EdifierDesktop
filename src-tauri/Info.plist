@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Edifier Desktop uses Bluetooth Low Energy to control your Edifier M60 / M90 speakers.</string>
+  <key>NSBluetoothPeripheralUsageDescription</key>
+  <string>Edifier Desktop uses Bluetooth Low Energy to communicate with your Edifier M60 / M90 speakers.</string>
+</dict>
+</plist>
