@@ -61,7 +61,135 @@ def _find_app_browser() -> str | None:
     return None
 
 
-def _apply_window_icon_later(ico_path: Path, title_substring: str = "Edifier") -> None:
+APP_WINDOW_TITLE = "Edifier M60 / M90 // Studio Control"
+
+
+def _window_title_matches(
+    title: str, title_substring: str = APP_WINDOW_TITLE
+) -> bool:
+    return title_substring.lower() in title.lower()
+
+
+def _focus_window_windows(title_substring: str = APP_WINDOW_TITLE) -> bool:
+    """Find an already-open app window on Windows, restore it if minimized, and bring it to front."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        target_hwnd: int | None = None
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            nonlocal target_hwnd
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            if _window_title_matches(buf.value, title_substring):
+                target_hwnd = hwnd
+                return False
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        if not target_hwnd:
+            return False
+
+        SW_SHOW = 5
+        SW_RESTORE = 9
+        if user32.IsIconic(target_hwnd):
+            user32.ShowWindow(target_hwnd, SW_RESTORE)
+        else:
+            user32.ShowWindow(target_hwnd, SW_SHOW)
+
+        fg_hwnd = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        attached = bool(
+            fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(fg_tid, cur_tid, True)
+        )
+        try:
+            user32.BringWindowToTop(target_hwnd)
+            user32.SetForegroundWindow(target_hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(fg_tid, cur_tid, False)
+        return True
+    except Exception:
+        return False
+
+
+def _focus_window_linux(title_substring: str = APP_WINDOW_TITLE) -> bool:
+    """Find and activate an already-open app window on X11/XWayland using wmctrl or xdotool."""
+    wmctrl = shutil.which("wmctrl")
+    if wmctrl:
+        try:
+            listing = subprocess.run(
+                [wmctrl, "-lx"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if listing.returncode == 0:
+                for line in listing.stdout.splitlines():
+                    low = line.lower()
+                    if "edifier-desktop" in low or _window_title_matches(line, title_substring):
+                        parts = line.split()
+                        if not parts:
+                            continue
+                        act = subprocess.run(
+                            [wmctrl, "-i", "-a", parts[0]],
+                            capture_output=True,
+                            text=True,
+                            timeout=3,
+                        )
+                        if act.returncode == 0:
+                            return True
+        except Exception:
+            pass
+
+    xdotool = shutil.which("xdotool")
+    if xdotool:
+        try:
+            search = subprocess.run(
+                [xdotool, "search", "--onlyvisible", "--name", title_substring],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if search.returncode == 0:
+                for line in search.stdout.splitlines():
+                    win_id = line.strip()
+                    if not win_id:
+                        continue
+                    act = subprocess.run(
+                        [xdotool, "windowactivate", win_id],
+                        capture_output=True,
+                        text=True,
+                        timeout=3,
+                    )
+                    if act.returncode == 0:
+                        return True
+        except Exception:
+            pass
+
+    return False
+
+
+def focus_existing_window(title_substring: str = APP_WINDOW_TITLE) -> bool:
+    """Bring an existing Edifier Desktop window to the front if one is already open."""
+    if sys.platform == "win32":
+        return _focus_window_windows(title_substring)
+    if sys.platform.startswith("linux"):
+        return _focus_window_linux(title_substring)
+    return False
+
+
+def _apply_window_icon_later(ico_path: Path, title_substring: str = APP_WINDOW_TITLE) -> None:
     """Apply the shared .ico to the launched browser app window via Win32 WM_SETICON."""
     if sys.platform != "win32":
         return
@@ -101,7 +229,7 @@ def _apply_window_icon_later(ico_path: Path, title_substring: str = "Edifier") -
                         return True
                     buf = ctypes.create_unicode_buffer(length + 1)
                     user32.GetWindowTextW(hwnd, buf, length + 1)
-                    if title_substring in buf.value:
+                    if _window_title_matches(buf.value, title_substring):
                         if hicon_small:
                             user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
                         if hicon_big:
@@ -128,6 +256,9 @@ def _app_data_dir() -> Path:
 
 
 def open_app_window(url: str) -> None:
+    if focus_existing_window():
+        return
+
     app_data_dir = _app_data_dir()
     ico_path: Path | None = None
     if sys.platform == "win32":
