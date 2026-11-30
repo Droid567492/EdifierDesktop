@@ -1,6 +1,6 @@
 """Application version and GitHub release metadata."""
 
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.4.0"
 GITHUB_OWNER = "Droid567492"
 GITHUB_REPO = "EdifierDesktop"
 PROJECT_NAME = "Edifier Desktop"
