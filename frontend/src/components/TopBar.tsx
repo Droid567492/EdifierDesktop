@@ -4,13 +4,16 @@ import {
   BellOff,
   Bluetooth,
   BluetoothConnected,
+  Check,
   Cpu,
   Download,
   MoreVertical,
+  Palette,
   RefreshCw,
   Speaker,
   Usb,
 } from 'lucide-react'
+import { THEMES, type ThemeId } from '../themes'
 import type {
   AppSettings,
   BleState,
@@ -34,6 +37,8 @@ interface TopBarProps {
   onCheckUpdatesNow: () => void
   onResetDismissedAlerts: () => void
   showDiagnostics: boolean
+  theme: ThemeId
+  onSelectTheme: (theme: ThemeId) => void
 }
 
 export function TopBar({
@@ -51,6 +56,8 @@ export function TopBar({
   onCheckUpdatesNow,
   onResetDismissedAlerts,
   showDiagnostics,
+  theme,
+  onSelectTheme,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
@@ -261,6 +268,43 @@ export function TopBar({
                   {showDiagnostics ? 'Shown' : 'Hidden'}
                 </span>
               </button>
+
+              <div className="dropdown-divider" />
+
+              <div className="dropdown-section-label">
+                <Palette size={12} />
+                <span>Theme</span>
+              </div>
+              <div className="theme-list" role="radiogroup" aria-label="Color theme">
+                {THEMES.map((t) => {
+                  const selected = theme === t.id
+                  return (
+                    <button
+                      key={t.id}
+                      className={`theme-option ${selected ? 'active' : ''}`}
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      onClick={() => onSelectTheme(t.id)}
+                    >
+                      <span className="theme-option-left">
+                        <span className="theme-swatches" aria-hidden="true">
+                          {t.swatches.map((hex, i) => (
+                            <span
+                              key={i}
+                              className="theme-swatch"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </span>
+                        <span>{t.label}</span>
+                      </span>
+                      {selected && (
+                        <Check size={14} style={{ color: 'var(--accent-amber)' }} />
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
 
               {hasDismissedAlerts && (
                 <>

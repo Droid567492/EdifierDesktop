@@ -49,7 +49,7 @@ export function InputSourceCard({
     <section className="card">
       <div className="card-header">
         <h2 className="card-title">
-          <Radio size={15} color="#f59e0b" />
+          <Radio size={15} style={{ color: 'var(--accent-amber)' }} />
           Input Source &amp; Transport
         </h2>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>

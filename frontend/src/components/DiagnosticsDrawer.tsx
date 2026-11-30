@@ -42,7 +42,7 @@ export function DiagnosticsDrawer({
     <section className="card">
       <div className="card-header">
         <h2 className="card-title">
-          <Terminal size={15} color="#38bdf8" />
+          <Terminal size={15} style={{ color: 'var(--accent-cyan)' }} />
           Hardware Telemetry &amp; BLE Frame Inspector
         </h2>
         <button className="btn btn-icon" onClick={onClose}>

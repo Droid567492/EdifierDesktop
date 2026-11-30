@@ -9,6 +9,7 @@ import { InputSourceCard } from './components/InputSourceCard'
 import { SettingsCard } from './components/SettingsCard'
 import { TopBar } from './components/TopBar'
 import { VolumeCard } from './components/VolumeCard'
+import { applyTheme, loadSavedTheme, type ThemeId } from './themes'
 import type {
   AppSettings,
   AppSnapshot,
@@ -125,7 +126,12 @@ export default function App() {
   const [toastError, setToastError] = useState<string | null>(null)
   const [manualUpdateCheck, setManualUpdateCheck] = useState(false)
   const [sessionHiddenAlerts, setSessionHiddenAlerts] = useState<string[]>([])
+  const [theme, setTheme] = useState<ThemeId>(() => loadSavedTheme())
   const wsRef = useRef<WebSocket | null>(null)
+
+  useEffect(() => {
+    applyTheme(theme)
+  }, [theme])
 
   const applySnapshot = useCallback((snap: AppSnapshot) => {
     setBle(snap.ble_state)
@@ -267,6 +273,8 @@ export default function App() {
           })
         }}
         showDiagnostics={showDiagnostics}
+        theme={theme}
+        onSelectTheme={setTheme}
       />
 
       {updateState.status === 'update_available' &&
@@ -428,7 +436,7 @@ export default function App() {
             alignItems: 'center',
             justifyContent: 'space-between',
             background:
-              'linear-gradient(90deg, rgba(245,158,11,0.09), rgba(56,189,248,0.05))',
+              'linear-gradient(90deg, var(--accent-amber-soft), var(--accent-cyan-soft))',
           }}
         >
           <div style={{ minWidth: 0, flex: '1 1 240px' }}>

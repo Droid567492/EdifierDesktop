@@ -71,7 +71,7 @@ export function DeviceModal({
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="card-header">
           <h2 className="card-title">
-            <Bluetooth size={16} color="#f59e0b" />
+            <Bluetooth size={16} style={{ color: 'var(--accent-amber)' }} />
             Connect Edifier M60 / M90 (BLE)
           </h2>
           <button className="btn btn-icon" onClick={onClose} aria-label="Close">
