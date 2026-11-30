@@ -133,7 +133,7 @@ export function EqualizerCard({
     <section className="card" style={{ gridColumn: '1 / -1' }}>
       <div className="card-header" style={{ flexWrap: 'wrap' }}>
         <h2 className="card-title">
-          <Sliders size={15} color="#f59e0b" />
+          <Sliders size={15} style={{ color: 'var(--accent-amber)' }} />
           {isM90 ? '9-Band DSP Equalizer' : '6-Band DSP Equalizer'}
         </h2>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -176,8 +176,8 @@ export function EqualizerCard({
         <svg viewBox={`0 0 ${width} ${height}`} className="eq-curve-svg" preserveAspectRatio="none">
           <defs>
             <linearGradient id="eqFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.34" />
-              <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.02" />
+              <stop offset="0%" stopColor="var(--accent-amber)" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="var(--accent-amber)" stopOpacity="0.02" />
             </linearGradient>
           </defs>
           {/* +3, 0, -3 dB gridlines */}
@@ -192,13 +192,13 @@ export function EqualizerCard({
                 x2={width - padX}
                 y1={g.y}
                 y2={g.y}
-                stroke={g.db === '0' ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.06)'}
+                stroke={g.db === '0' ? 'var(--chart-grid-zero)' : 'var(--chart-grid-line)'}
                 strokeDasharray={g.db === '0' ? undefined : '4 4'}
               />
               <text
                 x={8}
                 y={g.y + 3}
-                fill="#64748b"
+                fill="var(--text-muted)"
                 fontSize="10"
                 fontFamily="JetBrains Mono, monospace"
               >
@@ -208,7 +208,7 @@ export function EqualizerCard({
           ))}
           {areaPath && <path d={areaPath} fill="url(#eqFill)" />}
           {linePath && (
-            <path d={linePath} fill="none" stroke="#f59e0b" strokeWidth="2.5" />
+            <path d={linePath} fill="none" stroke="var(--accent-amber)" strokeWidth="2.5" />
           )}
           {points.map((pt) => (
             <circle
@@ -216,8 +216,8 @@ export function EqualizerCard({
               cx={pt.x}
               cy={pt.y}
               r={4.5}
-              fill="#f59e0b"
-              stroke="#0f1219"
+              fill="var(--accent-amber)"
+              stroke="var(--bg-inset)"
               strokeWidth={2}
             />
           ))}

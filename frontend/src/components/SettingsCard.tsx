@@ -111,7 +111,7 @@ export function SettingsCard({
     <section className="card" style={{ gridColumn: '1 / -1' }}>
       <div className="card-header">
         <h2 className="card-title">
-          <Lightbulb size={15} color="#f59e0b" />
+          <Lightbulb size={15} style={{ color: 'var(--accent-amber)' }} />
           {isM90
             ? 'M90 Hardware, Power, Codec & Device Preferences'
             : 'Hardware Lighting, Codec & Device Preferences'}
@@ -176,7 +176,7 @@ export function SettingsCard({
             <>
               <div className="setting-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Speaker size={15} color="#94a3b8" />
+                  <Speaker size={15} style={{ color: 'var(--text-secondary)' }} />
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>Subwoofer Output (Sub Out)</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -200,7 +200,7 @@ export function SettingsCard({
 
               <div className="setting-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Users size={15} color="#94a3b8" />
+                  <Users size={15} style={{ color: 'var(--text-secondary)' }} />
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>Bluetooth Multipoint</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -228,7 +228,7 @@ export function SettingsCard({
 
               <div className="setting-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Zap size={15} color="#94a3b8" />
+                  <Zap size={15} style={{ color: 'var(--text-secondary)' }} />
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>Auto Power-Save Mode</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -256,7 +256,7 @@ export function SettingsCard({
 
               <div className="setting-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Clock size={15} color="#94a3b8" />
+                  <Clock size={15} style={{ color: 'var(--text-secondary)' }} />
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>Timed Power-Off</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -284,7 +284,7 @@ export function SettingsCard({
 
           <div className="setting-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Bell size={15} color="#94a3b8" />
+              <Bell size={15} style={{ color: 'var(--text-secondary)' }} />
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>Bluetooth Prompt Tone</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -314,7 +314,7 @@ export function SettingsCard({
         <div>
           <div className="setting-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Cpu size={15} color="#94a3b8" />
+              <Cpu size={15} style={{ color: 'var(--text-secondary)' }} />
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>LDAC Codec Preference</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -346,7 +346,7 @@ export function SettingsCard({
           <div className="setting-row">
             <div>
               <div style={{ fontWeight: 600, fontSize: 13 }}>Device Name</div>
-              <div className="mono" style={{ fontSize: 11, color: nameValid ? 'var(--text-secondary)' : '#fda4af' }}>
+              <div className="mono" style={{ fontSize: 11, color: nameValid ? 'var(--text-secondary)' : 'var(--accent-rose-text)' }}>
                 {utf8Bytes} / 35 UTF-8 bytes
               </div>
             </div>
@@ -423,7 +423,7 @@ export function SettingsCard({
 
           <div className="setting-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Power size={15} color="#94a3b8" />
+              <Power size={15} style={{ color: 'var(--text-secondary)' }} />
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>
                   {isLinux ? 'Start at Login' : 'Start with Windows'}
@@ -461,7 +461,7 @@ export function SettingsCard({
           >
             <div className="card-header">
               <h3 className="card-title">
-                <ShieldAlert size={16} color="#f59e0b" />
+                <ShieldAlert size={16} style={{ color: 'var(--accent-amber)' }} />
                 {confirmAction.kind === 'ldac'
                   ? 'Confirm LDAC Codec Change'
                   : confirmAction.kind === 'power_off'

@@ -10,6 +10,7 @@ import { InputSourceCard } from './components/InputSourceCard'
 import { SettingsCard } from './components/SettingsCard'
 import { TopBar } from './components/TopBar'
 import { VolumeCard } from './components/VolumeCard'
+import { applyTheme, loadSavedTheme, type ThemeId } from './themes'
 import type {
   AppSettings,
   AppSnapshot,
@@ -126,6 +127,11 @@ export default function App() {
   const [toastError, setToastError] = useState<string | null>(null)
   const [manualUpdateCheck, setManualUpdateCheck] = useState(false)
   const [sessionHiddenAlerts, setSessionHiddenAlerts] = useState<string[]>([])
+  const [theme, setTheme] = useState<ThemeId>(() => loadSavedTheme())
+
+  useEffect(() => {
+    applyTheme(theme)
+  }, [theme])
 
   const applySnapshot = useCallback((snap: AppSnapshot) => {
     setBle(snap.ble_state)
@@ -260,6 +266,8 @@ export default function App() {
           })
         }}
         showDiagnostics={showDiagnostics}
+        theme={theme}
+        onSelectTheme={setTheme}
       />
 
       {updateState.status === 'update_available' &&
@@ -421,7 +429,7 @@ export default function App() {
             alignItems: 'center',
             justifyContent: 'space-between',
             background:
-              'linear-gradient(90deg, rgba(245,158,11,0.09), rgba(56,189,248,0.05))',
+              'linear-gradient(90deg, var(--accent-amber-soft), var(--accent-cyan-soft))',
           }}
         >
           <div style={{ minWidth: 0, flex: '1 1 240px' }}>
@@ -629,7 +637,7 @@ export default function App() {
 
       <footer className="app-footer">
         <span>
-          <strong className="mono">v{settings.app_version ?? '1.3.2'}</strong> •{' '}
+          <strong className="mono">v{settings.app_version ?? '2.0.0'}</strong> •{' '}
           <a href={updateState.repo_url} target="_blank" rel="noreferrer">
             GitHub Repository
           </a>

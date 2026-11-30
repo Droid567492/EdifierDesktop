@@ -45,7 +45,7 @@ export function VolumeCard({
     <section className="card">
       <div className="card-header">
         <h2 className="card-title">
-          <Volume2 size={15} color="#f59e0b" />
+          <Volume2 size={15} style={{ color: 'var(--accent-amber)' }} />
           Hardware Gain &amp; USB-C Audio
         </h2>
         <span className="badge mono">0 – {ble.max_volume} STEPS</span>
@@ -65,7 +65,7 @@ export function VolumeCard({
             }
             title={draftVol === 0 ? 'Unmute speaker' : 'Mute speaker (step 0)'}
           >
-            {draftVol === 0 ? <VolumeX size={16} color="#f43f5e" /> : <Volume2 size={16} />}
+            {draftVol === 0 ? <VolumeX size={16} style={{ color: 'var(--accent-rose)' }} /> : <Volume2 size={16} />}
           </button>
           <button
             className="btn btn-icon"
@@ -143,7 +143,7 @@ export function VolumeCard({
       <div className="usb-subpanel">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
-            <Usb size={14} color="#38bdf8" />
+            <Usb size={14} style={{ color: 'var(--accent-cyan)' }} />
             <span>OS USB-C Audio Endpoint</span>
             {usb.usb_vid_pid && (
               <span className="badge mono">{usb.usb_vid_pid}</span>
@@ -164,7 +164,7 @@ export function VolumeCard({
                 onClick={() => onSetUsbMute(!(usb.muted ?? false))}
                 title="Toggle Windows USB Mute"
               >
-                {usb.muted ? <VolumeX size={14} color="#f43f5e" /> : <Volume2 size={14} color="#38bdf8" />}
+                {usb.muted ? <VolumeX size={14} style={{ color: 'var(--accent-rose)' }} /> : <Volume2 size={14} style={{ color: 'var(--accent-cyan)' }} />}
               </button>
               <input
                 type="range"
