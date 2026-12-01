@@ -1,0 +1,46 @@
+# Changelog
+
+All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
+
+## [v2.0.0-beta.2] - 2026-11-30
+- **Color Palette Themes**: Ported the 5 selectable color palette themes (**Studio Amber**, **Midnight Cyan**, **Emerald Console**, **Crimson Noir**, and **Daylight Studio**) from `v1.4.0` to the native Rust + Tauri v2 build.
+
+## [v2.0.0-beta.1] - 2026-11-30
+- **Native Rust + Tauri v2 Rewrite**: Replaced the Python/FastAPI/Chromium-popup architecture with a native Rust backend and OS WebView (`WebView2` on Windows, `WKWebView` on macOS, `WebKitGTK` on Linux) — smaller binaries, lower memory use, single-instance lock, close-to-tray, and tray left-click window focus.
+- **macOS Universal Support**: Added Apple Silicon & Intel (`macos-12+`) builds with DMG, ZIP, Homebrew Cask (`--no-quarantine`), CoreBluetooth BLE, and `osascript` / `system_profiler` USB-C integration.
+- **Linux AppImage & Native Packages**: Added `.AppImage` alongside `.deb`, `.rpm`, Arch `.pkg.tar.zst`, and portable `.tar.gz`.
+
+## [v1.4.0] - 2026-11-30
+- **Color Palette Themes**: Added 5 selectable themes (**Studio Amber**, **Midnight Cyan**, **Emerald Console**, **Crimson Noir**, and **Daylight Studio**) in the 3-dot menu (`⋮`), saved locally across sessions.
+- **System Tray Focus Fix**: Clicking the system tray icon now restores and focuses the existing app window instead of launching a duplicate browser window.
+
+## [v1.3.2] - 2026-11-29
+- **Windows Upgrade Fix**: Stopped Windows Setup from reusing broken legacy `v1.2.0` Start Menu groups when upgrading existing installations.
+- **WebSocket Snapshot Fix**: Fixed initial snapshot delivery order so UI state populates reliably immediately upon launch.
+- **Documentation**: Added Edifier M60 and M90 application screenshots to the README.
+
+## [v1.3.1] - 2026-11-29
+- **Complete App Rebrand**: Updated remaining install directories, shortcuts, tray/launcher labels, and Linux package references to **Edifier Desktop**, while keeping `"Edifier M60 / M90 // Studio Control"` in the app window title bar.
+
+## [v1.3.0] - 2026-11-29
+- **Edifier Desktop Rebrand**: Updated installer paths, app identifiers, and package metadata from `Edifier M60` to `Edifier Desktop` across Windows and Linux.
+- **RPM & Arch Linux Packages**: Added native `.rpm` builds for Fedora/RHEL/openSUSE and `.pkg.tar.zst` builds for Arch-based distributions (`Arch`, `EndeavourOS`, `Manjaro`, `CachyOS`).
+- **Windows Installer Fix**: Fixed invalid Start Menu shortcut folder characters (`/`) that caused Windows Setup errors during `v1.2.0` installation.
+
+## [v1.2.0] - 2026-11-26
+- **Full Edifier M90 Support**: Auto-detects M90 speakers over BLE (`0–50` volume steps, Bluetooth / USB-C / HDMI ARC / Optical / AUX inputs, `Classic` / `Monitor` / `Dynamic` / `Custom` presets, and 9-band EQ).
+- **M90 Hardware Controls**: Added Subwoofer Output (`AA ED 14`), Bluetooth Multipoint, Auto Power-Save Mode, Timed Power-Off, Remote BLE Shutdown (`0xCE`), and a built-in M90 Demo Mode emulator.
+- **Community & Docs**: Added GitHub issue templates and acknowledgements to the community BLE protocol documentation.
+
+## [v1.1.0] - 2026-11-26
+- **Native Linux Support**: Added `.deb` installer and portable `.tar.gz` archive (`install.sh` / `uninstall.sh`) with PipeWire/PulseAudio (`pactl`) USB-C audio sync, BlueZ BLE support, and XDG login autostart.
+- **Windows Installer**: Added a guided Windows Setup installer alongside the standalone portable executable.
+- **Auto-Updater & Repo Move Detection**: Checks GitHub Releases on startup (toggleable in the 3-dot menu) and warns clearly if the repository is renamed or moved.
+- **Alert Controls**: Added "Don't show again" persistence to alert banners and confirmation dialogs, plus a restore option in the 3-dot menu.
+
+## [v1.0.1] - 2026-11-26
+- **Live Physical Button Sync**: Automatically refreshes the desktop UI whenever speaker settings change on the physical unit (instant unsolicited BLE notification broadcast + lightweight 2s background polling of volume, input source, EQ preset, audio decoding, and periodic smart-light/A2DP state).
+- **Drag-Safe Volume Slider**: Prevents background sync ticks from snapping the hardware volume slider while dragging.
+
+## [v1.0.0] - 2026-11-26
+- **Initial Windows Release**: Full Edifier M60 BLE protocol control (0–16 volume, Bluetooth / USB-C / AUX inputs, 5 EQ presets + 6-band custom EQ, smart light, prompt tone, LDAC, playback, device rename), Windows USB-C WASAPI audio integration & 100% Bit-Perfect lock, opt-in global Volume key sync, and Start with Windows (`--background` tray mode).

@@ -294,28 +294,58 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-files
           merge-multiple: true
 
+      - name: Build release notes from CHANGELOG.md
+        run: |
+          python3 - << 'EOF'
+          import os, re, textwrap
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8") if Path("CHANGELOG.md").exists() else ""
+          section = ""
+          for cand in (tag, tag.lstrip("v")):
+              m = re.search(rf"(?ms)^## \[{re.escape(cand)}\][^\n]*\n(.*?)(?=^## \[|\Z)", changelog)
+              if m:
+                  section = m.group(1).strip()
+                  break
+          if not section:
+              section = "- See the commit summary under Additional Info below."
+
+          template = textwrap.dedent(f"""\
+              > **Disclaimer:** This is an unofficial community tool for Edifier M60 & M90 speakers and was built using AI assistance. It is not affiliated with Edifier and is provided as-is.
+
+              ### What's New
+              __SECTION__
+
+              ### Downloads (Native Rust + Tauri v2)
+              - **Windows Installer (`*-win64-setup.exe`)**: Recommended for Windows — native app with WebView2, shortcuts, uninstaller, and optional Start with Windows.
+              - **Windows Portable (`*-win64-portable.exe`)**: Standalone portable Windows executable.
+              - **macOS Homebrew Cask (`edifier-desktop.rb`)**: `curl -fsSLO https://github.com/Droid567492/EdifierDesktop/releases/download/{tag}/edifier-desktop.rb && brew install --cask --no-quarantine ./edifier-desktop.rb`
+              - **macOS DMG (`*-macos-universal.dmg`)**: Drag `Edifier Desktop.app` to `/Applications`, then run `xattr -cr "/Applications/Edifier Desktop.app" && open "/Applications/Edifier Desktop.app"`
+              - **macOS ZIP (`*-macos-universal.zip`)**: `unzip EdifierDesktop-v*-macos-universal.zip && xattr -cr "Edifier Desktop.app" && open "Edifier Desktop.app"`
+              - **Linux Debian/Ubuntu/Mint/Pop!_OS (`*_amd64.deb`)**: `sudo apt install ./edifier-desktop_*_amd64.deb`
+              - **Linux Fedora/RHEL/openSUSE (`*.x86_64.rpm`)**: `sudo dnf install ./edifier-desktop-*.x86_64.rpm` (openSUSE: `sudo zypper install --allow-unsigned-rpm ./edifier-desktop-*.x86_64.rpm`)
+              - **Linux Arch/EndeavourOS/Manjaro/CachyOS (`*-x86_64.pkg.tar.zst`)**: `sudo pacman -U ./edifier-desktop-*-x86_64.pkg.tar.zst`
+              - **Linux AppImage (`*-linux-x86_64.AppImage`)** & **Portable Archive (`*-linux-x86_64.tar.gz`)**
+
+              ### Additional Info
+              """)
+          Path("release-notes.md").write_text(template.replace("__SECTION__", section), encoding="utf-8")
+          EOF
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
-          body: |
-            > **Disclaimer:** This is an unofficial community tool for Edifier M60 & M90 speakers and was built using AI assistance. It is not affiliated with Edifier and is provided as-is.
-
-            ### Downloads (Native Rust + Tauri v2)
-            - **Windows Installer (`*-win64-setup.exe`)**: Recommended for Windows — native app with WebView2, shortcuts, uninstaller, and optional Start with Windows.
-            - **Windows Portable (`*-win64-portable.exe`)**: Standalone portable Windows executable.
-            - **macOS Homebrew Cask (`edifier-desktop.rb`)**: `curl -fsSLO https://github.com/Droid567492/EdifierDesktop/releases/download/${{ github.ref_name }}/edifier-desktop.rb && brew install --cask --no-quarantine ./edifier-desktop.rb`
-            - **macOS DMG (`*-macos-universal.dmg`)**: Drag `Edifier Desktop.app` to `/Applications`, then run `xattr -cr "/Applications/Edifier Desktop.app" && open "/Applications/Edifier Desktop.app"`
-            - **macOS ZIP (`*-macos-universal.zip`)**: `unzip EdifierDesktop-v*-macos-universal.zip && xattr -cr "Edifier Desktop.app" && open "Edifier Desktop.app"`
-            - **Linux Debian/Ubuntu/Mint/Pop!_OS (`*_amd64.deb`)**: `sudo apt install ./edifier-desktop_*_amd64.deb`
-            - **Linux Fedora/RHEL/openSUSE (`*.x86_64.rpm`)**: `sudo dnf install ./edifier-desktop-*.x86_64.rpm` (openSUSE: `sudo zypper install --allow-unsigned-rpm ./edifier-desktop-*.x86_64.rpm`)
-            - **Linux Arch/EndeavourOS/Manjaro/CachyOS (`*-x86_64.pkg.tar.zst`)**: `sudo pacman -U ./edifier-desktop-*-x86_64.pkg.tar.zst`
-            - **Linux AppImage (`*-linux-x86_64.AppImage`)** & **Portable Archive (`*-linux-x86_64.tar.gz`)**
+          body_path: release-notes.md
           files: release-files/*
