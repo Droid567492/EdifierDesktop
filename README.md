@@ -146,6 +146,11 @@ Have an idea for a new feature or ran into an issue?
 - **[Report a Bug](https://github.com/Droid567492/EdifierDesktop/issues/new?template=bug_report.yml)**
 - **[Browse Existing Issues](https://github.com/Droid567492/EdifierDesktop/issues)**
 
+## Contributors
+
+- **[Droid567492](https://github.com/Droid567492)** — Project creator & maintainer
+- **Google Antigravity** — AI coding assistant (implementation, packaging, testing, and CI/CD)
+
 ## Acknowledgements & Thanks
 
 This project builds on community reverse-engineering and prior open-source work for Edifier speakers:
