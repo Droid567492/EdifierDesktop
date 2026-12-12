@@ -36,8 +36,9 @@ body:
     attributes:
       label: Target platform
       options:
-        - Both / All
+        - All Platforms
         - Windows
+        - macOS
         - Linux
     validations:
       required: true

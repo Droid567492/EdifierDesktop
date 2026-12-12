@@ -205,6 +205,9 @@ jobs:
           path: release-files
           merge-multiple: true
 
+      - name: Generate SHA256SUMS.txt
+        run: (cd release-files && sha256sum * > SHA256SUMS.txt)
+
       - name: Build release notes from CHANGELOG.md
         run: |
           python3 - << 'EOF'

@@ -4,6 +4,11 @@ All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 D
 
 > For native Rust + Tauri v2 (`v2.x`) prereleases (including macOS Universal support), see the [`v2-tauri`](https://github.com/Droid567492/EdifierDesktop/tree/v2-tauri) branch and [Releases](https://github.com/Droid567492/EdifierDesktop/releases).
 
+## [v1.4.1] - 2026-12-12
+- **Local API & WebSocket Security Fix (#1)**: Reject HTTP and WebSocket requests with non-loopback `Host` headers, foreign or `null` `Origin` headers, or `Sec-Fetch-Site: cross-site` to prevent CSRF, DNS rebinding, and Cross-Site WebSocket Hijacking from other websites.
+- **Auto-Updater Hardening (#1)**: Added `SHA256SUMS.txt` verification for downloaded updates and `filter="data"` safe tar extraction on Linux portable archives.
+- **Issue Templates**: Added macOS and additional Linux distribution options to the GitHub bug report and feature request templates.
+
 ## [v1.4.0] - 2026-11-30
 - **Color Palette Themes**: Added 5 selectable themes (**Studio Amber**, **Midnight Cyan**, **Emerald Console**, **Crimson Noir**, and **Daylight Studio**) in the 3-dot menu (`⋮`), saved locally across sessions.
 - **System Tray Focus Fix**: Clicking the system tray icon now restores and focuses the existing app window instead of launching a duplicate browser window.

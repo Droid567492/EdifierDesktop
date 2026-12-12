@@ -8,9 +8,10 @@ import logging
 from pathlib import Path
 import sys
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -24,6 +25,37 @@ from .updater import UpdateManager
 from .usb_audio import UsbAudioManager
 
 logger = logging.getLogger(__name__)
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+
+def _extract_hostname(host_header: str) -> str | None:
+    raw = host_header.strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlparse(f"//{raw}")
+        return parsed.hostname.lower() if parsed.hostname else None
+    except ValueError:
+        return None
+
+
+def _is_loopback_host(host_header: str | None) -> bool:
+    if not host_header:
+        return False
+    return _extract_hostname(host_header) in _LOOPBACK_HOSTS
+
+
+def _is_allowed_origin(origin_header: str | None) -> bool:
+    if origin_header is None or not origin_header.strip():
+        return True
+    try:
+        parsed = urlparse(origin_header.strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
 
 
 # ---------------------------------------------------------------------------
@@ -309,6 +341,19 @@ def create_app(
 
     app = FastAPI(title="Edifier Desktop", lifespan=lifespan)
     app.state.ctx = ctx
+
+    @app.middleware("http")
+    async def _loopback_origin_guard(request: Request, call_next):
+        if not _is_loopback_host(request.headers.get("host")):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden Host header."})
+        if not _is_allowed_origin(request.headers.get("origin")):
+            return JSONResponse(status_code=403, content={"detail": "Forbidden Origin header."})
+        if request.headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-site requests are forbidden."},
+            )
+        return await call_next(request)
 
     def _raise_http(exc: Exception) -> None:
         if isinstance(exc, (ValueError, ProtocolError)):
@@ -648,6 +693,13 @@ def create_app(
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
+        if (
+            not _is_loopback_host(ws.headers.get("host"))
+            or not _is_allowed_origin(ws.headers.get("origin"))
+            or ws.headers.get("sec-fetch-site", "").strip().lower() == "cross-site"
+        ):
+            await ws.close(code=1008)
+            return
         await ws.accept()
         try:
             snapshot = await ctx.full_snapshot()

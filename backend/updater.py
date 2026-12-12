@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -25,6 +26,26 @@ from .version import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def parse_sha256sums(text: str, filename: str) -> str | None:
+    target = Path(filename).name.strip()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split(None, 1)
+        if len(parts) != 2:
+            continue
+        digest, raw_name = parts
+        candidate = raw_name.strip().lstrip("*")
+        if (
+            (candidate == target or Path(candidate).name == target)
+            and len(digest) == 64
+            and all(c in "0123456789abcdefABCDEF" for c in digest)
+        ):
+            return digest.lower()
+    return None
 
 
 def parse_version(tag: str) -> tuple[int, ...]:
@@ -199,6 +220,7 @@ class UpdateManager:
             install_mode=detect_install_mode(),
             repo_url=f"https://github.com/{owner}/{repo}",
         )
+        self._checksums_url: str | None = None
 
     def _repo_moved_message(self, location: str | None = None) -> str:
         extra = f" (returned location: {location})" if location else ""
@@ -275,6 +297,15 @@ class UpdateManager:
             self.state.release_notes = str(data.get("body") or "")[:1500] or None
 
             assets = list(data.get("assets") or [])
+            self._checksums_url = next(
+                (
+                    a.get("browser_download_url")
+                    for a in assets
+                    if str(a.get("name") or "").lower() == "sha256sums.txt"
+                    and a.get("browser_download_url")
+                ),
+                None,
+            )
             chosen = select_release_asset(
                 assets, platform_name=sys.platform, install_mode=self.state.install_mode
             )
@@ -338,13 +369,34 @@ class UpdateManager:
         dest_file = cache_dir / Path(self.state.asset_name).name
 
         try:
+            hasher = hashlib.sha256()
             async with httpx.AsyncClient(follow_redirects=True, timeout=180.0) as client:
                 async with client.stream("GET", self.state.asset_url) as resp:
                     resp.raise_for_status()
                     with dest_file.open("wb") as f:
                         async for chunk in resp.aiter_bytes(65536):
+                            hasher.update(chunk)
                             f.write(chunk)
+                if self._checksums_url:
+                    sums_resp = await client.get(self._checksums_url)
+                    sums_resp.raise_for_status()
+                    expected_hash = parse_sha256sums(sums_resp.text, self.state.asset_name)
+                    if expected_hash is None:
+                        dest_file.unlink(missing_ok=True)
+                        self.state.status = "error"
+                        self.state.message = (
+                            f"Update verification failed: checksum for {self.state.asset_name} missing in SHA256SUMS.txt."
+                        )
+                        return self.state.to_dict()
+                    if hasher.hexdigest().lower() != expected_hash:
+                        dest_file.unlink(missing_ok=True)
+                        self.state.status = "error"
+                        self.state.message = (
+                            "Update verification failed: SHA-256 checksum mismatch."
+                        )
+                        return self.state.to_dict()
         except Exception as exc:
+            dest_file.unlink(missing_ok=True)
             self.state.status = "error"
             self.state.message = f"Update download failed: {exc}"
             return self.state.to_dict()
@@ -431,7 +483,7 @@ class UpdateManager:
                     shutil.rmtree(extract_dir, ignore_errors=True)
                 extract_dir.mkdir(parents=True, exist_ok=True)
                 with tarfile.open(dest_file, "r:gz") as tf:
-                    tf.extractall(extract_dir)
+                    tf.extractall(extract_dir, filter="data")
                 current_exe = Path(sys.executable).resolve()
                 app_dir = current_exe.parent
                 sh_path = cache_dir / "apply_update.sh"

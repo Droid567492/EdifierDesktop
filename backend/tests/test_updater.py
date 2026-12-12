@@ -9,6 +9,7 @@ from backend.updater import (
     UpdateManager,
     detect_linux_package_mode,
     is_newer_version,
+    parse_sha256sums,
     parse_version,
     select_release_asset,
 )
@@ -164,3 +165,49 @@ async def test_check_updates_detects_repo_redirect_and_404() -> None:
         st3 = await mgr.check_for_updates(client=client)
     assert st3["status"] == "repo_not_found"
     assert "Edifier Desktop" in st3["message"]
+
+
+def test_parse_sha256sums() -> None:
+    digest_a = "a" * 64
+    digest_b = "B" * 64
+    manifest = (
+        "# release hashes\n"
+        f"{digest_a}  EdifierDesktop-v1.4.1-win64-setup.exe\n"
+        f"{digest_b} *dist/edifier-desktop_1.4.1_amd64.deb\n"
+    )
+    assert parse_sha256sums(manifest, "EdifierDesktop-v1.4.1-win64-setup.exe") == digest_a
+    assert parse_sha256sums(manifest, "edifier-desktop_1.4.1_amd64.deb") == "b" * 64
+    assert parse_sha256sums(manifest, "other.exe") is None
+
+
+@pytest.mark.asyncio
+async def test_apply_update_rejects_sha256_mismatch(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("backend.updater._update_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr("backend.updater.detect_install_mode", lambda: "windows_portable")
+
+    mgr = UpdateManager(current_version="1.4.0")
+    mgr.state.status = "update_available"
+    mgr.state.install_mode = "windows_portable"
+    mgr.state.asset_name = "EdifierDesktop-v1.4.1-win64-portable.exe"
+    mgr.state.asset_url = "https://example.invalid/app.exe"
+    mgr._checksums_url = "https://example.invalid/SHA256SUMS.txt"
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("SHA256SUMS.txt"):
+            return httpx.Response(
+                200,
+                text=("0" * 64) + "  EdifierDesktop-v1.4.1-win64-portable.exe\n",
+            )
+        return httpx.Response(200, content=b"tampered-binary-payload")
+
+    real_async_client = httpx.AsyncClient
+
+    def patched_client(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_async_client(**kwargs)
+
+    monkeypatch.setattr("backend.updater.httpx.AsyncClient", patched_client)
+    st = await mgr.apply_update()
+    assert st["status"] == "error"
+    assert "checksum mismatch" in (st["message"] or "").lower()
+    assert not (tmp_path / "EdifierDesktop-v1.4.1-win64-portable.exe").exists()

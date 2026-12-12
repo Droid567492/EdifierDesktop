@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from backend.presets_store import PresetsStore
 from backend.server import create_app
@@ -283,3 +284,47 @@ def test_m90_demo_mode_full_control_flow(tmp_path: Path) -> None:
         r = client.post("/api/device/power-off")
         assert r.status_code == 200
         assert "0xCE" in (r.json()["ble_state"]["notice"] or "")
+
+
+def test_security_rejects_foreign_origin_and_non_loopback_host(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        # Loopback host & origin succeed
+        ok = client.get(
+            "/api/state",
+            headers={"Host": "127.0.0.1:18600", "Origin": "http://127.0.0.1:18600"},
+        )
+        assert ok.status_code == 200
+
+        ok_v6 = client.get("/api/state", headers={"Host": "[::1]:18600"})
+        assert ok_v6.status_code == 200
+
+        # Foreign Host header rejected (DNS rebinding guard)
+        bad_host = client.get("/api/state", headers={"Host": "evil.example:18600"})
+        assert bad_host.status_code == 403
+
+        # Foreign Origin header & null Origin rejected (CSRF guard)
+        bad_origin = client.post(
+            "/api/demo",
+            json={"enabled": True},
+            headers={"Origin": "https://evil.example"},
+        )
+        assert bad_origin.status_code == 403
+
+        null_origin = client.post(
+            "/api/demo",
+            json={"enabled": True},
+            headers={"Origin": "null"},
+        )
+        assert null_origin.status_code == 403
+
+        cross_site = client.post(
+            "/api/demo",
+            json={"enabled": True},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert cross_site.status_code == 403
+
+        # Cross-origin WebSocket rejected before accept
+        with pytest.raises(Exception):
+            with client.websocket_connect("/ws", headers={"Origin": "https://evil.example"}):
+                pass
