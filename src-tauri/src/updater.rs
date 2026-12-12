@@ -5,8 +5,105 @@ use std::sync::Mutex;
 
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::version::{APP_VERSION, GITHUB_OWNER, GITHUB_REPO, GITHUB_REPO_URL, GITHUB_SEARCH_URL, PROJECT_NAME};
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
+    let target = Path::new(filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename)
+        .trim();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(hash) = parts.next() else { continue };
+        let Some(rest) = parts.next() else { continue };
+        let candidate = rest.trim().trim_start_matches('*');
+        let cand_name = Path::new(candidate)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(candidate);
+        if (candidate == target || cand_name == target)
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn safe_unpack_tar_gz(archive_path: &Path, extract_dir: &Path) -> Result<(), String> {
+    use std::path::Component;
+    let file = std::fs::File::open(archive_path).map_err(|e| format!("Failed to open archive: {e}"))?;
+    let gz = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(gz);
+    let canon_root = std::fs::canonicalize(extract_dir)
+        .map_err(|e| format!("Failed to resolve extract directory: {e}"))?;
+
+    for entry_res in archive
+        .entries()
+        .map_err(|e| format!("Invalid tar archive: {e}"))?
+    {
+        let mut entry = entry_res.map_err(|e| format!("Corrupt tar entry: {e}"))?;
+        let etype = entry.header().entry_type();
+        if etype.is_symlink() || etype.is_hard_link() || !(etype.is_file() || etype.is_dir()) {
+            return Err("Rejected unsupported link or special file inside update archive.".into());
+        }
+        let rel = entry
+            .path()
+            .map_err(|e| format!("Invalid entry path in archive: {e}"))?
+            .into_owned();
+        let mut clean = PathBuf::new();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(p) => clean.push(p),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(format!(
+                        "Rejected unsafe path inside update archive: {}",
+                        rel.display()
+                    ));
+                }
+            }
+        }
+        if clean.as_os_str().is_empty() {
+            continue;
+        }
+        let dest = canon_root.join(&clean);
+        if etype.is_dir() {
+            std::fs::create_dir_all(&dest)
+                .map_err(|e| format!("Failed creating directory: {e}"))?;
+        } else {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed creating parent directory: {e}"))?;
+                let canon_parent = std::fs::canonicalize(parent)
+                    .map_err(|e| format!("Failed resolving parent directory: {e}"))?;
+                if !canon_parent.starts_with(&canon_root) {
+                    return Err("Update archive entry escaped target directory.".into());
+                }
+            }
+            entry
+                .unpack(&dest)
+                .map_err(|e| format!("Failed extracting {}: {e}", clean.display()))?;
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAsset {
@@ -257,6 +354,7 @@ pub struct UpdateManager {
     repo: String,
     current_version: String,
     state: Mutex<UpdateState>,
+    checksums_url: Mutex<Option<String>>,
 }
 
 impl UpdateManager {
@@ -274,6 +372,7 @@ impl UpdateManager {
                 repo_url: format!("https://github.com/{owner}/{repo}"),
                 ..Default::default()
             }),
+            checksums_url: Mutex::new(None),
         }
     }
 
@@ -421,6 +520,11 @@ impl UpdateManager {
             "linux"
         };
         let chosen = select_release_asset(&assets, plat, &mode).cloned();
+        let checksum_asset_url = assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("sha256sums.txt"))
+            .map(|a| a.browser_download_url.clone());
+        *self.checksums_url.lock().unwrap() = checksum_asset_url;
 
         let mut st = self.state.lock().unwrap();
         st.checked_at = Some(checked_at);
@@ -507,16 +611,9 @@ impl UpdateManager {
             return g.clone();
         };
 
-        match client.get(&asset_url).send().await {
+        let bytes = match client.get(&asset_url).send().await {
             Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(bytes) => {
-                    if let Err(err) = std::fs::write(&dest_file, &bytes) {
-                        let mut g = self.state.lock().unwrap();
-                        g.status = "error".into();
-                        g.message = Some(format!("Failed writing update: {err}"));
-                        return g.clone();
-                    }
-                }
+                Ok(b) => b,
                 Err(err) => {
                     let mut g = self.state.lock().unwrap();
                     g.status = "error".into();
@@ -536,6 +633,61 @@ impl UpdateManager {
                 g.message = Some(format!("Update download failed: {err}"));
                 return g.clone();
             }
+        };
+
+        let checksum_url_opt = self.checksums_url.lock().unwrap().clone();
+        if let Some(checksum_url) = checksum_url_opt {
+            match client.get(&checksum_url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.text().await {
+                    Ok(sums_text) => {
+                        let Some(expected) = parse_sha256sums(&sums_text, &asset_name) else {
+                            let mut g = self.state.lock().unwrap();
+                            g.status = "error".into();
+                            g.message = Some(format!(
+                                "Update verification failed: checksum for {asset_name} missing in SHA256SUMS.txt."
+                            ));
+                            return g.clone();
+                        };
+                        let actual = sha256_hex(&bytes);
+                        if actual != expected {
+                            let mut g = self.state.lock().unwrap();
+                            g.status = "error".into();
+                            g.message = Some(
+                                "Update verification failed: SHA-256 checksum mismatch.".into(),
+                            );
+                            return g.clone();
+                        }
+                    }
+                    Err(err) => {
+                        let mut g = self.state.lock().unwrap();
+                        g.status = "error".into();
+                        g.message = Some(format!("Could not read SHA256SUMS.txt: {err}"));
+                        return g.clone();
+                    }
+                },
+                Ok(resp) => {
+                    let mut g = self.state.lock().unwrap();
+                    g.status = "error".into();
+                    g.message = Some(format!(
+                        "Could not download SHA256SUMS.txt (HTTP {}).",
+                        resp.status()
+                    ));
+                    return g.clone();
+                }
+                Err(err) => {
+                    let mut g = self.state.lock().unwrap();
+                    g.status = "error".into();
+                    g.message = Some(format!("Could not download SHA256SUMS.txt: {err}"));
+                    return g.clone();
+                }
+            }
+        }
+
+        if let Err(err) = std::fs::write(&dest_file, &bytes) {
+            let mut g = self.state.lock().unwrap();
+            g.status = "error".into();
+            g.message = Some(format!("Failed writing update: {err}"));
+            return g.clone();
         }
 
         #[cfg(target_os = "windows")]
@@ -595,10 +747,11 @@ impl UpdateManager {
             let extract_dir = cache_dir.join("extracted");
             let _ = std::fs::remove_dir_all(&extract_dir);
             let _ = std::fs::create_dir_all(&extract_dir);
-            if let Ok(file) = std::fs::File::open(&dest_file) {
-                let gz = flate2::read::GzDecoder::new(file);
-                let mut archive = tar::Archive::new(gz);
-                let _ = archive.unpack(&extract_dir);
+            if let Err(err) = safe_unpack_tar_gz(&dest_file, &extract_dir) {
+                let mut g = self.state.lock().unwrap();
+                g.status = "error".into();
+                g.message = Some(err);
+                return g.clone();
             }
             let current_exe = std::env::current_exe().unwrap_or_default();
             let app_dir = current_exe.parent().unwrap_or(Path::new("."));
@@ -683,5 +836,27 @@ mod tests {
         let mgr = UpdateManager::with_config("Droid567492", "EdifierDesktop", "2.0.0");
         assert!(mgr.repo_moved_message(None).contains("Edifier Desktop"));
         assert!(mgr.repo_not_found_message().contains("Edifier Desktop"));
+    }
+
+    #[test]
+    fn parses_sha256sums_and_hashes_bytes() {
+        let h = sha256_hex(b"edifier");
+        assert_eq!(
+            h,
+            "5707e2d3abcc56ae829d762f01ef33fd89430a348173714e951931b02850e4b0"
+        );
+        let manifest = format!(
+            "# checksums\n{h}  EdifierDesktop-v2.0.0-win64-setup.exe\n\
+             AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA *edifier-desktop.deb\n"
+        );
+        assert_eq!(
+            parse_sha256sums(&manifest, "EdifierDesktop-v2.0.0-win64-setup.exe").as_deref(),
+            Some(h.as_str())
+        );
+        assert_eq!(
+            parse_sha256sums(&manifest, "edifier-desktop.deb").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(parse_sha256sums(&manifest, "missing.exe"), None);
     }
 }

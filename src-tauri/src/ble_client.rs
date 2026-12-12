@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use btleplug::api::{
-    Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+    Central, CentralEvent, CentralState, Characteristic, Manager as _, Peripheral as _, ScanFilter,
+    WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use chrono::Utc;
@@ -161,6 +162,7 @@ struct Tasks {
 
 pub struct BleController {
     state: Arc<Mutex<SpeakerState>>,
+    adapter: Arc<AsyncMutex<Option<(Manager, Adapter)>>>,
     sim: Arc<Mutex<Option<SimulatedEdifierDevice>>>,
     link: Arc<Mutex<Option<ActiveBleLink>>>,
     reassembler: Arc<Mutex<FrameReassembler>>,
@@ -176,6 +178,7 @@ impl BleController {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Arc::new(Mutex::new(SpeakerState::default())),
+            adapter: Arc::new(AsyncMutex::new(None)),
             sim: Arc::new(Mutex::new(None)),
             link: Arc::new(Mutex::new(None)),
             reassembler: Arc::new(Mutex::new(FrameReassembler::new(true))),
@@ -233,27 +236,83 @@ impl BleController {
         SpeakerModel::from_str(&model_str).unwrap_or(SpeakerModel::M60)
     }
 
-    async fn get_adapter() -> Result<Adapter, String> {
-        let manager = Manager::new()
-            .await
-            .map_err(|e| format!("Failed to initialize Bluetooth manager: {e}"))?;
-        let adapters = manager
-            .adapters()
-            .await
-            .map_err(|e| format!("Failed to enumerate Bluetooth adapters: {e}"))?;
-        adapters
-            .into_iter()
-            .next()
-            .ok_or_else(|| "No Bluetooth Low Energy adapter found on this system.".to_string())
+    async fn get_ready_adapter(&self) -> Result<Adapter, String> {
+        let adapter = {
+            let mut guard = self.adapter.lock().await;
+            if let Some((_, existing)) = guard.as_ref() {
+                existing.clone()
+            } else {
+                let manager = Manager::new()
+                    .await
+                    .map_err(|e| format!("Failed to initialize Bluetooth manager: {e}"))?;
+                let adapters = manager
+                    .adapters()
+                    .await
+                    .map_err(|e| format!("Failed to enumerate Bluetooth adapters: {e}"))?;
+                let first = adapters
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "No Bluetooth Low Energy adapter found on this system.".to_string())?;
+                *guard = Some((manager, first.clone()));
+                first
+            }
+        };
+
+        // On macOS CoreBluetooth, CBCentralManager starts asynchronously in Unknown state;
+        // calling start_scan before PoweredOn silently produces zero peripherals.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            match adapter.adapter_state().await {
+                Ok(CentralState::PoweredOn) => return Ok(adapter),
+                Ok(CentralState::PoweredOff) => {
+                    return Err(
+                        "Bluetooth adapter is turned off. Enable Bluetooth and try again.".into(),
+                    );
+                }
+                Ok(state) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        #[cfg(target_os = "macos")]
+                        return Err(format!(
+                            "macOS Bluetooth adapter did not become ready (state: {state:?}). Ensure Bluetooth is enabled and allowed for Edifier Desktop in System Settings -> Privacy & Security -> Bluetooth."
+                        ));
+                        #[cfg(not(target_os = "macos"))]
+                        return Err(format!(
+                            "Bluetooth adapter is not ready (state: {state:?})."
+                        ));
+                    }
+                }
+                Err(err) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(format!("Failed to query Bluetooth adapter state: {err}"));
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
     }
 
-    fn peripheral_address_str(peripheral: &Peripheral, props: Option<&btleplug::api::PeripheralProperties>) -> String {
+    fn normalize_peripheral_id(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix("PeripheralId(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            inner.trim().to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    fn peripheral_address_str(
+        peripheral: &Peripheral,
+        props: Option<&btleplug::api::PeripheralProperties>,
+    ) -> String {
         let bd = props.map(|p| p.address).unwrap_or_else(|| peripheral.address());
         let bd_str = bd.to_string();
         if bd_str != "00:00:00:00:00:00" && !bd_str.is_empty() {
             bd_str
         } else {
-            peripheral.id().to_string()
+            Self::normalize_peripheral_id(&peripheral.id().to_string())
         }
     }
 
@@ -262,15 +321,17 @@ impl BleController {
         peripheral: &Peripheral,
         props: Option<&btleplug::api::PeripheralProperties>,
     ) -> bool {
-        let want = target.trim().to_ascii_lowercase();
+        let want = Self::normalize_peripheral_id(target).to_ascii_lowercase();
         let addr = Self::peripheral_address_str(peripheral, props).to_ascii_lowercase();
-        let id_str = peripheral.id().to_string().to_ascii_lowercase();
+        let id_str = Self::normalize_peripheral_id(&peripheral.id().to_string()).to_ascii_lowercase();
         let raw_bd = peripheral.address().to_string().to_ascii_lowercase();
-        want == addr || want == id_str || (!raw_bd.is_empty() && raw_bd != "00:00:00:00:00:00" && want == raw_bd)
+        want == addr
+            || want == id_str
+            || (!raw_bd.is_empty() && raw_bd != "00:00:00:00:00:00" && want == raw_bd)
     }
 
     pub async fn scan(&self, timeout_secs: f64, show_all: bool) -> Result<Vec<ScannedDevice>, String> {
-        let adapter = Self::get_adapter().await?;
+        let adapter = self.get_ready_adapter().await?;
         let wait_secs = timeout_secs.clamp(1.0, 20.0);
         adapter
             .start_scan(ScanFilter::default())
@@ -322,13 +383,19 @@ impl BleController {
                 None
             };
 
+            let display_name = if !name.is_empty() {
+                name
+            } else if is_m90 {
+                "EDIFIER M90 (BLE)".into()
+            } else if is_m60 {
+                "EDIFIER M60 (BLE)".into()
+            } else {
+                "(Unnamed BLE device)".into()
+            };
+
             results.push(ScannedDevice {
                 address,
-                name: if name.is_empty() {
-                    "(Unnamed BLE device)".into()
-                } else {
-                    name
-                },
+                name: display_name,
                 rssi,
                 service_uuids: uuid_strs,
                 is_edifier,
@@ -446,7 +513,7 @@ impl BleController {
         self.emit_state();
 
         let connect_result: Result<(), String> = async {
-            let adapter = Self::get_adapter().await?;
+            let adapter = self.get_ready_adapter().await?;
             let peripheral = Self::find_peripheral(&adapter, &clean_addr).await?;
             tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
                 .await
@@ -1479,6 +1546,18 @@ mod tests {
             .unwrap();
         assert_eq!(raw.sent_hex, "AA EC 66 00 00 FC");
         assert!(raw.reply_hex.is_some());
+    }
+
+    #[test]
+    fn normalizes_corebluetooth_peripheral_ids() {
+        assert_eq!(
+            BleController::normalize_peripheral_id("PeripheralId(A1B2C3D4-1111-2222-3333-445566778899)"),
+            "A1B2C3D4-1111-2222-3333-445566778899"
+        );
+        assert_eq!(
+            BleController::normalize_peripheral_id("  a1b2c3d4-1111-2222-3333-445566778899 "),
+            "a1b2c3d4-1111-2222-3333-445566778899"
+        );
     }
 
     #[tokio::test]

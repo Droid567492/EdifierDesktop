@@ -2,6 +2,11 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.3] - 2026-12-12
+- **macOS BLE Discovery Fix (#2)**: Upgraded `btleplug` to `0.13`, reused the CoreBluetooth adapter across scans and connections, waited for `CentralState::PoweredOn` before scanning, normalized CoreBluetooth `PeripheralId` matching, and labeled unnamed M60/M90 service advertisements.
+- **Updater Integrity & Archive Hardening (#1)**: Added `SHA256SUMS.txt` verification for downloaded updates and hardened Linux portable `.tar.gz` extraction against path traversal and unsafe symlinks.
+- **Issue Templates**: Added macOS and additional Linux distribution options to the GitHub bug report and feature request forms.
+
 ## [v2.0.0-beta.2] - 2026-11-30
 - **Color Palette Themes**: Ported the 5 selectable color palette themes (**Studio Amber**, **Midnight Cyan**, **Emerald Console**, **Crimson Noir**, and **Daylight Studio**) from `v1.4.0` to the native Rust + Tauri v2 build.
 
