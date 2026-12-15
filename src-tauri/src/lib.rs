@@ -238,7 +238,7 @@ async fn connect_ble(
 #[tauri::command(rename_all = "snake_case")]
 async fn disconnect_ble(ctx: State<'_, Arc<AppContext>>) -> Result<BleResponse, String> {
     Ok(BleResponse {
-        ble_state: ctx.ble.disconnect().await,
+        ble_state: ctx.ble.disconnect_full().await,
     })
 }
 

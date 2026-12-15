@@ -2,6 +2,12 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.8] - 2026-12-15
+- **Linux Bluetooth-First Connect & Full Disconnect**:
+  - When connecting on Linux to a paired-but-disconnected Classic Bluetooth device (`Paired: yes`), runs `bluetoothctl connect <MAC>` first, verifies `Connected: yes`, resets the `btleplug` BlueZ adapter cache, and waits for a confirmed BLE advertisement (`EDIFIER BLE` / Edifier company data / service UUID, `score >= 30`) before initiating BLE GATT discovery.
+  - Fails fast with an actionable warning asking the user to connect in system Bluetooth settings if `bluetoothctl connect` cannot establish the Classic Bluetooth link.
+  - Pressing **Disconnect** in the app now disconnects both BLE and the Linux Bluetooth audio device (`bluetoothctl disconnect <MAC>`).
+
 ## [v2.0.0-beta.7] - 2026-12-15
 - **Fix Linux Classic BT -> `EDIFIER BLE` Wake Sequence**:
   - Skips the premature Classic-only connect/disconnect cycle when no `EDIFIER BLE` endpoint is advertised yet and keeps Classic Bluetooth connected while waking the speaker's BLE radio.
