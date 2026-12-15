@@ -12,6 +12,19 @@ A native cross-platform (**Windows, macOS & Linux**) desktop application powered
 ### Edifier M90 View (0–50 Volume, 5 Inputs, 9-Band EQ, Sub Out & Power Controls)
 ![Edifier Desktop — M90 View](docs/screenshots/edifier-m90-view.png)
 
+## Supported Devices
+
+| Device | Connection | Key Supported Controls | GATT / USB Identifiers |
+| :--- | :--- | :--- | :--- |
+| **Edifier M60** | BLE Control + USB-C Audio | Volume (`0–16`), Inputs (Bluetooth / USB-C / AUX), EQ presets & 6-band custom EQ, Smart Light, LDAC, Prompt Tone, AVRCP Playback, Paired BT Devices, L/R Swap, Power-on Volume | BLE Adv `0000f600-...` / Svc `4809f601-...`, USB `2D99:A094` |
+| **Edifier M90** | BLE Control + USB-C Audio | Volume (`0–50`), Inputs (Bluetooth / USB-C / HDMI ARC / Optical / AUX), EQ presets & 9-band custom EQ, Sub Out, Multipoint, Auto Power-Save, Timed Power-Off, Remote Shutdown, LDAC, Prompt Tone, AVRCP Playback, Paired BT Devices | BLE Adv `00004503-...` / Svc `48094503-...`, USB `2D99:A137` |
+
+### Requesting Support for Another Device
+
+Don't see your Edifier speaker listed above? You can open a **[Device Support Request](https://github.com/Droid567492/EdifierDesktop/issues/new?template=device_support.yml)** issue on GitHub!
+
+Because we don't physically own every speaker model, **if you are willing to help test preview builds or share protocol details for your device** (such as advertised BLE service UUIDs, USB VID/PID, or Bluetooth HCI logs from the official app), we can work with you to add support for it in Edifier Desktop.
+
 ## Features
 
 - **Native Desktop App (Rust + Tauri v2)**: Native WebView window with system tray icon (left-click restores/focuses existing window without opening duplicates, close minimizes to tray), single-instance lock, and zero browser popups or localhost ports.

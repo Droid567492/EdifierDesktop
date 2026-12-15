@@ -803,7 +803,22 @@ impl UpdateManager {
 
         #[cfg(target_os = "linux")]
         {
+            let raw_exe = std::env::current_exe().unwrap_or_default();
+            let raw_exe_str = raw_exe.to_string_lossy();
+            let clean_exe_str = raw_exe_str
+                .strip_suffix(" (deleted)")
+                .unwrap_or(&raw_exe_str)
+                .to_string();
+            let old_pid = std::process::id();
+
             if matches!(mode.as_str(), "linux_deb" | "linux_rpm" | "linux_arch") {
+                let relaunch_exe = if Path::new("/usr/bin/edifier-desktop").exists() {
+                    "/usr/bin/edifier-desktop".to_string()
+                } else if !clean_exe_str.is_empty() {
+                    clean_exe_str
+                } else {
+                    "/usr/bin/edifier-desktop".to_string()
+                };
                 let cmd: Vec<String> = if mode == "linux_rpm" {
                     if which_exists("dnf") {
                         vec!["pkexec".into(), "dnf".into(), "install".into(), "-y".into(), dest_file.to_string_lossy().into()]
@@ -817,12 +832,57 @@ impl UpdateManager {
                 } else {
                     vec!["pkexec".into(), "apt-get".into(), "install".into(), "-y".into(), dest_file.to_string_lossy().into()]
                 };
-                if let Some((prog, args)) = cmd.split_first() {
-                    let _ = std::process::Command::new(prog).args(args).spawn();
+                let install_ok = if let Some((prog, args)) = cmd.split_first() {
+                    match tokio::process::Command::new(prog).args(args).status().await {
+                        Ok(status) => status.success(),
+                        Err(_) => false,
+                    }
+                } else {
+                    false
+                };
+                if !install_ok {
+                    let mut g = self.state.lock().unwrap();
+                    g.status = "error".into();
+                    g.message = Some("Package update failed or was cancelled.".into());
+                    return g.clone();
                 }
+
+                let sh_path = cache_dir.join("relaunch_update.sh");
+                let script = concat!(
+                    "#!/bin/sh\n",
+                    "OLD_PID=\"$1\"\n",
+                    "NEW_EXE=\"$2\"\n",
+                    "i=0\n",
+                    "while kill -0 \"$OLD_PID\" 2>/dev/null && [ \"$i\" -lt 40 ]; do\n",
+                    "  sleep 0.25\n",
+                    "  i=$((i + 1))\n",
+                    "done\n",
+                    "if [ -x \"$NEW_EXE\" ]; then\n",
+                    "  nohup \"$NEW_EXE\" >/dev/null 2>&1 &\n",
+                    "elif [ -x /usr/bin/edifier-desktop ]; then\n",
+                    "  nohup /usr/bin/edifier-desktop >/dev/null 2>&1 &\n",
+                    "fi\n",
+                    "rm -f \"$0\"\n",
+                );
+                let _ = std::fs::write(&sh_path, script);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&sh_path, std::fs::Permissions::from_mode(0o755));
+                }
+                let _ = std::process::Command::new("/bin/sh")
+                    .arg(&sh_path)
+                    .arg(old_pid.to_string())
+                    .arg(&relaunch_exe)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+
                 let mut g = self.state.lock().unwrap();
                 g.status = "updated".into();
-                g.message = Some(format!("Downloaded {asset_name} and launched package installer."));
+                g.message = Some("Update installed. Restarting Edifier Desktop...".into());
+                shutdown_cb();
                 return g.clone();
             }
 
@@ -835,18 +895,36 @@ impl UpdateManager {
                 g.message = Some(err);
                 return g.clone();
             }
-            let current_exe = std::env::current_exe().unwrap_or_default();
+            let current_exe = PathBuf::from(&clean_exe_str);
             let app_dir = current_exe.parent().unwrap_or(Path::new("."));
             let sh_path = cache_dir.join("apply_update.sh");
-            let script = format!(
-                "#!/bin/sh\nsleep 2\ncp -rf \"{}/.\" \"{}/\"\nchmod +x \"{}\"\nnohup \"{}\" >/dev/null 2>&1 &\nrm -f \"$0\"\n",
-                extract_dir.display(),
-                app_dir.display(),
-                current_exe.display(),
-                current_exe.display(),
+            let script = concat!(
+                "#!/bin/sh\n",
+                "OLD_PID=\"$1\"\n",
+                "EXTRACT_DIR=\"$2\"\n",
+                "APP_DIR=\"$3\"\n",
+                "NEW_EXE=\"$4\"\n",
+                "i=0\n",
+                "while kill -0 \"$OLD_PID\" 2>/dev/null && [ \"$i\" -lt 40 ]; do\n",
+                "  sleep 0.25\n",
+                "  i=$((i + 1))\n",
+                "done\n",
+                "cp -rf \"$EXTRACT_DIR/.\" \"$APP_DIR/\"\n",
+                "chmod +x \"$NEW_EXE\"\n",
+                "nohup \"$NEW_EXE\" >/dev/null 2>&1 &\n",
+                "rm -f \"$0\"\n",
             );
             let _ = std::fs::write(&sh_path, script);
-            let _ = std::process::Command::new("/bin/sh").arg(&sh_path).spawn();
+            let _ = std::process::Command::new("/bin/sh")
+                .arg(&sh_path)
+                .arg(old_pid.to_string())
+                .arg(&extract_dir)
+                .arg(app_dir)
+                .arg(&current_exe)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
             let mut g = self.state.lock().unwrap();
             g.status = "updated".into();
             g.message = Some("Replacing Linux portable bundle and restarting...".into());
