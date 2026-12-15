@@ -1,13 +1,18 @@
 import { useState } from 'react'
-import { Send, Terminal, X } from 'lucide-react'
+import { Check, Copy, Loader2, Send, Terminal, X } from 'lucide-react'
 import { api } from '../api'
-import type { BleState, FrameLogEntry, UsbState } from '../types'
+import { copyTextToClipboard, formatBleScanDiagnosticsMarkdown } from '../diagnosticsReport'
+import type { BleState, FrameLogEntry, ScannedDevice, UsbState } from '../types'
 
 interface DiagnosticsDrawerProps {
   open: boolean
   ble: BleState
   usb: UsbState
   logs: FrameLogEntry[]
+  appVersion?: string | null
+  platform?: string | null
+  lastScannedDevices?: ScannedDevice[]
+  onScanComplete?: (devices: ScannedDevice[]) => void
   onClose: () => void
 }
 
@@ -16,14 +21,54 @@ export function DiagnosticsDrawer({
   ble,
   usb,
   logs,
+  appVersion,
+  platform,
+  lastScannedDevices = [],
+  onScanComplete,
   onClose,
 }: DiagnosticsDrawerProps) {
   const [rawHex, setRawHex] = useState('AA EC 66 00 00')
   const [autoCs, setAutoCs] = useState(true)
   const [expectReply, setExpectReply] = useState(true)
   const [rawResult, setRawResult] = useState<string | null>(null)
+  const [copyingScan, setCopyingScan] = useState(false)
+  const [copiedDiag, setCopiedDiag] = useState(false)
+  const [diagCopyError, setDiagCopyError] = useState<string | null>(null)
 
   if (!open) return null
+
+  const handleCopyScanDiagnostics = async () => {
+    setCopyingScan(true)
+    setDiagCopyError(null)
+    try {
+      let devices = lastScannedDevices
+      if (devices.length === 0) {
+        const res = await api.scanBle(5, true)
+        devices = res.devices
+        onScanComplete?.(devices)
+      }
+      const md = formatBleScanDiagnosticsMarkdown({
+        devices,
+        appVersion,
+        platform,
+        ble,
+        usb,
+      })
+      const ok = await copyTextToClipboard(md)
+      if (ok) {
+        setCopiedDiag(true)
+        window.setTimeout(() => setCopiedDiag(false), 2500)
+      } else {
+        setDiagCopyError('Failed to copy BLE scan diagnostics to clipboard.')
+      }
+    } catch (err) {
+      setDiagCopyError(
+        err instanceof Error ? err.message : 'Failed to scan & copy BLE diagnostics.',
+      )
+    } finally {
+      setCopyingScan(false)
+    }
+  }
 
   const handleSendRaw = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -45,10 +90,36 @@ export function DiagnosticsDrawer({
           <Terminal size={15} style={{ color: 'var(--accent-cyan)' }} />
           Hardware Telemetry &amp; BLE Frame Inspector
         </h2>
-        <button className="btn btn-icon" onClick={onClose}>
-          <X size={15} />
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            className="btn"
+            type="button"
+            onClick={() => void handleCopyScanDiagnostics()}
+            disabled={copyingScan}
+            title="Copy scanned BLE UUIDs and manufacturer data as Markdown for a GitHub Device Support Request"
+          >
+            {copyingScan ? (
+              <Loader2 size={14} className="spin" />
+            ) : copiedDiag ? (
+              <Check size={14} style={{ color: 'var(--accent-emerald)' }} />
+            ) : (
+              <Copy size={14} />
+            )}
+            {copyingScan
+              ? 'Scanning…'
+              : copiedDiag
+                ? 'Copied!'
+                : 'Copy BLE Scan Diagnostics for GitHub'}
+          </button>
+          <button className="btn btn-icon" onClick={onClose}>
+            <X size={15} />
+          </button>
+        </div>
       </div>
+
+      {diagCopyError && (
+        <div style={{ fontSize: 12, color: 'var(--accent-rose)' }}>{diagCopyError}</div>
+      )}
 
       <div
         style={{

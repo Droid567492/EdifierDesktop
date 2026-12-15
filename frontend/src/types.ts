@@ -174,6 +174,7 @@ export interface ScannedDevice {
   name: string
   rssi: number | null
   service_uuids: string[]
+  manufacturer_data?: Record<string, string>
   is_edifier: boolean
   model?: SpeakerModel | null
 }

@@ -342,6 +342,7 @@ pub struct ScannedDevice {
     pub name: String,
     pub rssi: Option<i16>,
     pub service_uuids: Vec<String>,
+    pub manufacturer_data: HashMap<String, String>,
     pub is_edifier: bool,
     pub model: Option<String>,
 }
@@ -660,10 +661,15 @@ impl BleController {
                 .map(|pr| pr.services.clone())
                 .unwrap_or_default();
             let uuid_strs: Vec<String> = uuids.iter().map(|u| u.to_string().to_ascii_lowercase()).collect();
-            let has_edifier_mfr = props
+            let mfr_data: HashMap<String, String> = props
                 .as_ref()
-                .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
-                .is_some();
+                .map(|pr| {
+                    pr.manufacturer_data
+                        .iter()
+                        .map(|(id, bytes)| (format!("0x{id:04X}"), to_hex_upper(bytes)))
+                        .collect()
+                })
+                .unwrap_or_default();
 
             let low_name = name.to_ascii_lowercase();
             let is_m90 =
@@ -709,6 +715,7 @@ impl BleController {
                             existing.service_uuids.push(u);
                         }
                     }
+                    existing.manufacturer_data.extend(mfr_data);
                     *existing_ble |= has_ble_service;
                     existing.is_edifier |= is_edifier;
                     if existing.model.is_none() {
@@ -729,6 +736,7 @@ impl BleController {
                                 name: display_name,
                                 rssi,
                                 service_uuids: uuid_strs,
+                                manufacturer_data: mfr_data,
                                 is_edifier,
                                 model,
                             },
@@ -831,6 +839,7 @@ impl BleController {
                             name: classic.name.clone(),
                             rssi: None,
                             service_uuids: Vec::new(),
+                            manufacturer_data: HashMap::new(),
                             is_edifier: true,
                             model: c_model,
                         },

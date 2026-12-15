@@ -20,6 +20,7 @@ import type {
   InputSource,
   LdacMode,
   SavedEqPreset,
+  ScannedDevice,
   SmartLightSensitivity,
   SmartLightTimer,
   SpeakerModel,
@@ -130,6 +131,7 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false)
   const [showConnectModal, setShowConnectModal] = useState(false)
   const [showDiagnostics, setShowDiagnostics] = useState(false)
+  const [lastScannedDevices, setLastScannedDevices] = useState<ScannedDevice[]>([])
   const [toastError, setToastError] = useState<string | null>(null)
   const [manualUpdateCheck, setManualUpdateCheck] = useState(false)
   const [sessionHiddenAlerts, setSessionHiddenAlerts] = useState<string[]>([])
@@ -676,6 +678,10 @@ export default function App() {
         ble={ble}
         usb={usb}
         logs={logs}
+        appVersion={settings.app_version}
+        platform={settings.platform}
+        lastScannedDevices={lastScannedDevices}
+        onScanComplete={setLastScannedDevices}
         onClose={() => setShowDiagnostics(false)}
       />
 
@@ -684,6 +690,12 @@ export default function App() {
         lastAddress={settings.last_device_address}
         lastName={settings.last_device_name}
         dismissedAlerts={dismissedForever}
+        showDiagnostics={showDiagnostics}
+        appVersion={settings.app_version}
+        platform={settings.platform}
+        ble={ble}
+        usb={usb}
+        onScanComplete={setLastScannedDevices}
         onDontShowAgain={dontShowAgain}
         onClose={() => setShowConnectModal(false)}
         onConnect={async (addr) => {

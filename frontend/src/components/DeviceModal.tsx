@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Bluetooth, Info, Loader2, Radio, Search, X } from 'lucide-react'
+import { Bluetooth, Check, Copy, Info, Loader2, Radio, Search, X } from 'lucide-react'
 import { api } from '../api'
-import type { ScannedDevice } from '../types'
+import { copyTextToClipboard, formatBleScanDiagnosticsMarkdown } from '../diagnosticsReport'
+import type { BleState, ScannedDevice, UsbState } from '../types'
 import { AlertBanner } from './AlertBanner'
 
 interface DeviceModalProps {
@@ -9,6 +10,12 @@ interface DeviceModalProps {
   lastAddress: string | null
   lastName: string | null
   dismissedAlerts: string[]
+  showDiagnostics?: boolean
+  appVersion?: string | null
+  platform?: string | null
+  ble?: BleState
+  usb?: UsbState
+  onScanComplete?: (devices: ScannedDevice[]) => void
   onDontShowAgain: (alertId: string) => void
   onClose: () => void
   onConnect: (address: string) => Promise<void>
@@ -20,6 +27,12 @@ export function DeviceModal({
   lastAddress,
   lastName,
   dismissedAlerts,
+  showDiagnostics = false,
+  appVersion,
+  platform,
+  ble,
+  usb,
+  onScanComplete,
   onDontShowAgain,
   onClose,
   onConnect,
@@ -30,6 +43,7 @@ export function DeviceModal({
   const [showAll, setShowAll] = useState(false)
   const [manualAddr, setManualAddr] = useState(lastAddress ?? '')
   const [connectingAddr, setConnectingAddr] = useState<string | null>(null)
+  const [copiedDiag, setCopiedDiag] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const runScan = async (includeAll = showAll) => {
@@ -38,10 +52,28 @@ export function DeviceModal({
     try {
       const res = await api.scanBle(6, includeAll)
       setDevices(res.devices)
+      onScanComplete?.(res.devices)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'BLE scan failed')
     } finally {
       setScanning(false)
+    }
+  }
+
+  const handleCopyDiagnostics = async () => {
+    const md = formatBleScanDiagnosticsMarkdown({
+      devices,
+      appVersion,
+      platform,
+      ble,
+      usb,
+    })
+    const ok = await copyTextToClipboard(md)
+    if (ok) {
+      setCopiedDiag(true)
+      window.setTimeout(() => setCopiedDiag(false), 2500)
+    } else {
+      setError('Failed to copy BLE scan diagnostics to clipboard.')
     }
   }
 
@@ -163,6 +195,25 @@ export function DeviceModal({
             {scanning ? 'Scanning…' : 'Rescan'}
           </button>
         </div>
+
+        {showDiagnostics && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => void handleCopyDiagnostics()}
+              disabled={scanning}
+              title="Copy scanned BLE UUIDs and manufacturer data as Markdown for a GitHub Device Support Request"
+            >
+              {copiedDiag ? (
+                <Check size={14} style={{ color: 'var(--accent-emerald)' }} />
+              ) : (
+                <Copy size={14} />
+              )}
+              {copiedDiag ? 'Copied for GitHub!' : 'Copy BLE Scan Diagnostics for GitHub'}
+            </button>
+          </div>
+        )}
 
         {error && !dismissedAlerts.includes('ble_modal_error') && (
           <AlertBanner
