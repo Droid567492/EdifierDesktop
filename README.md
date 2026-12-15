@@ -2,7 +2,7 @@
 
 > **AI Disclaimer:** This project was built using AI assistance. It is an unofficial community tool for the **Edifier M60** and **Edifier M90** speakers, is not affiliated with or endorsed by Edifier, and is provided as-is without warranty.
 
-A cross-platform (**Windows & Linux**) desktop application to control your **Edifier M60** and **Edifier M90** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
+A cross-platform (**Windows & Linux**) unofficial desktop alternative to **EDIFIER ConneX** to control your **Edifier M60** and **Edifier M90** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
 
 ## Screenshots
 
@@ -23,7 +23,7 @@ A cross-platform (**Windows & Linux**) desktop application to control your **Edi
 
 Don't see your Edifier speaker listed above? You can open a **[Device Support Request](https://github.com/Droid567492/EdifierDesktop/issues/new?template=device_support.yml)** issue on GitHub!
 
-Because we don't physically own every speaker model, **if you are willing to help test preview builds or share protocol details for your device** (such as advertised BLE service UUIDs, USB VID/PID, or Bluetooth HCI logs from the official app), we can work with you to add support for it in Edifier Desktop.
+Because we don't physically own every speaker model, **if you are willing to help test preview builds or share protocol details for your device** (such as advertised BLE service UUIDs, USB VID/PID, or Bluetooth HCI logs from the official app), we can work with you to add support for it in Edifier Desktop. See the **[Add a Device Guide](docs/ADD_A_DEVICE.md)** (no coding required) or join **[GitHub Discussions](https://github.com/Droid567492/EdifierDesktop/discussions)** to discuss and vote on speaker models.
 
 ## Features
 

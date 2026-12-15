@@ -8,6 +8,8 @@ body:
       value: |
         Want support for another Edifier speaker model? Share what hardware you have and whether you're willing to help capture BLE details or test preview builds!
 
+        See [docs/ADD_A_DEVICE.md](https://github.com/Droid567492/EdifierDesktop/blob/main/docs/ADD_A_DEVICE.md) for quick step-by-step instructions (no coding required).
+
   - type: input
     id: speaker_model
     attributes:
