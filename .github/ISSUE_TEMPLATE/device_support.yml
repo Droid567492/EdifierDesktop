@@ -1,0 +1,62 @@
+name: Device Support Request
+description: Request support for another Edifier speaker or offer to help test/capture its protocol
+title: "[Device Support]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Want support for another Edifier speaker model? Share what hardware you have and whether you're willing to help capture BLE details or test preview builds!
+
+  - type: input
+    id: speaker_model
+    attributes:
+      label: Edifier Device / Speaker Model
+      description: Exact model name (e.g., Edifier QR65, MR4, G2000, S1000MKII) and firmware version if known.
+      placeholder: "e.g., Edifier QR65 (FW 1.2.0)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connex_support
+    attributes:
+      label: Official App Support
+      description: Does the official EDIFIER ConneX (or Edifier Connect) mobile app support this device?
+      options:
+        - Yes — EDIFIER ConneX
+        - Yes — Edifier Connect
+        - Not sure
+        - No / USB-C only
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: help_offer
+    attributes:
+      label: Willingness to Help
+      description: Since we only have direct access to limited hardware, community help makes adding new models much faster.
+      options:
+        - label: I can test preview builds on my speaker and report results
+        - label: I can share advertised BLE service UUIDs / manufacturer data from a BLE scanner (or Edifier Desktop's "Show unnamed / all BLE devices" diagnostics)
+        - label: I can capture Bluetooth HCI / nRF Connect / EDIFIER ConneX logs (or USB IDs) if guided
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Multiple / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: features_wanted
+    attributes:
+      label: Desired Controls & Known Hardware Details
+      description: Which controls does this speaker have (volume, inputs, EQ, lighting, sub-out, codecs, USB-C audio, etc.), plus any BLE UUIDs, USB VID/PID, or protocol notes if already known.
+      placeholder: "e.g., Volume 0–32, Bluetooth / USB-C / Optical inputs, RGB lighting..."
+    validations:
+      required: true

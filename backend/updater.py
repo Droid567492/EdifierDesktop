@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass
 import hashlib
 import logging
@@ -512,6 +513,12 @@ class UpdateManager:
                 return self.state.to_dict()
 
             if mode in LINUX_PACKAGE_MODES:
+                old_pid = os.getpid()
+                usr_launcher = Path("/usr/bin/edifier-desktop")
+                if usr_launcher.exists() and os.access(usr_launcher, os.X_OK):
+                    relaunch_exe = str(usr_launcher)
+                else:
+                    relaunch_exe = str(Path(sys.executable).resolve()).removesuffix(" (deleted)")
                 if mode == "linux_rpm":
                     if shutil.which("dnf"):
                         cmd = ["pkexec", "dnf", "install", "-y", str(dest_file)]
@@ -530,15 +537,48 @@ class UpdateManager:
                     cmd = ["pkexec", "pacman", "-U", "--noconfirm", str(dest_file)]
                 else:
                     cmd = ["pkexec", "apt-get", "install", "-y", str(dest_file)]
-                proc = subprocess.Popen(
+                res = await asyncio.to_thread(
+                    subprocess.run,
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                self.state.status = "updated"
-                self.state.message = (
-                    f"Downloaded {dest_file.name} and launched package installer (pid {proc.pid})."
+                if res.returncode != 0:
+                    self.state.status = "error"
+                    self.state.message = (
+                        f"Package update failed or was cancelled (exit code {res.returncode})."
+                    )
+                    return self.state.to_dict()
+                sh_path = cache_dir / "relaunch_update.sh"
+                sh_script = (
+                    "#!/bin/sh\n"
+                    'OLD_PID="$1"\n'
+                    'NEW_EXE="$2"\n'
+                    "i=0\n"
+                    'while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 40 ]; do\n'
+                    "  sleep 0.25\n"
+                    "  i=$((i + 1))\n"
+                    "done\n"
+                    'if [ -x "$NEW_EXE" ]; then\n'
+                    '  nohup "$NEW_EXE" >/dev/null 2>&1 &\n'
+                    "elif [ -x /usr/bin/edifier-desktop ]; then\n"
+                    "  nohup /usr/bin/edifier-desktop >/dev/null 2>&1 &\n"
+                    "fi\n"
+                    'rm -f "$0"\n'
                 )
+                sh_path.write_text(sh_script, encoding="utf-8")
+                os.chmod(sh_path, 0o755)
+                subprocess.Popen(
+                    ["/bin/sh", str(sh_path), str(old_pid), relaunch_exe],
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.state.status = "updated"
+                self.state.message = "Update installed. Restarting Edifier Desktop..."
+                if shutdown_cb:
+                    shutdown_cb()
                 return self.state.to_dict()
 
             if mode == "linux_portable":
