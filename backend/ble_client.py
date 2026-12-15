@@ -7,6 +7,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
+import re
+import sys
 from typing import Any, Awaitable, Callable
 
 from bleak import BleakClient, BleakScanner
@@ -118,6 +120,27 @@ from .protocol import (
 from .simulator import SimulatedM60Device
 
 logger = logging.getLogger(__name__)
+
+
+def _is_bt_mac(addr: str) -> bool:
+    return bool(re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", addr.strip()))
+
+
+async def _wake_classic_bt_linux(mac: str) -> None:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "bluetoothctl",
+            "connect",
+            mac,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=8.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+    except Exception:
+        pass
 
 
 @dataclass
@@ -371,28 +394,76 @@ class M60Controller:
                 lambda: asyncio.create_task(self._handle_unexpected_disconnect())
             )
 
-        client = BleakClient(
-            clean_addr, timeout=15.0, disconnected_callback=on_disconnected
-        )
-        try:
-            await client.connect()
-            services = client.services
-            m90_service = services.get_service(M90_GATT_SERVICE_UUID)
-            m60_service = services.get_service(M60_GATT_SERVICE_UUID)
-            if m90_service is not None:
-                service = m90_service
-                detected_model = MODEL_M90
-            elif m60_service is not None:
-                service = m60_service
-                detected_model = MODEL_M60
-            else:
-                await client.disconnect()
+        async def _attempt_connect(target: Any) -> tuple[BleakClient, Any, str]:
+            cli = BleakClient(
+                target, timeout=15.0, disconnected_callback=on_disconnected
+            )
+            try:
+                await cli.connect()
+                services = cli.services
+                m90_service = services.get_service(M90_GATT_SERVICE_UUID)
+                m60_service = services.get_service(M60_GATT_SERVICE_UUID)
+                if m90_service is not None:
+                    return cli, m90_service, MODEL_M90
+                if m60_service is not None:
+                    return cli, m60_service, MODEL_M60
+                await cli.disconnect()
                 raise RuntimeError(
                     "Connected to device, but neither Edifier M60 (4809f601-...) "
                     "nor Edifier M90 (48094503-...) GATT service was exposed. Close the "
                     "EDIFIER ConneX phone app (only 1 BLE connection is allowed) or wake "
                     "the speaker by playing audio."
                 )
+            except Exception:
+                try:
+                    if cli.is_connected:
+                        await cli.disconnect()
+                except Exception:
+                    pass
+                raise
+
+        client: BleakClient | None = None
+        try:
+            try:
+                client, service, detected_model = await _attempt_connect(clean_addr)
+            except Exception:
+                if not (sys.platform.startswith("linux") and _is_bt_mac(clean_addr)):
+                    raise
+                self.state.notice = "Connecting Classic Bluetooth to wake speaker BLE..."
+                await self._emit_state()
+                await _wake_classic_bt_linux(clean_addr)
+                await asyncio.sleep(1.0)
+                retry_target: Any = clean_addr
+                try:
+                    discovered = await BleakScanner.discover(timeout=3.0, return_adv=True)
+                    best_score = -1
+                    for addr_key, (dev, adv) in discovered.items():
+                        if addr_key.strip().lower() != clean_addr.lower():
+                            continue
+                        uuids = [u.lower() for u in (adv.service_uuids or [])]
+                        name = (adv.local_name or dev.name or "").lower()
+                        score = 0
+                        if any(
+                            u in uuids
+                            for u in (
+                                M60_CONNEX_ADVERTISING_SERVICE_UUID,
+                                M90_CONNEX_ADVERTISING_SERVICE_UUID,
+                                M60_GATT_SERVICE_UUID,
+                                M90_GATT_SERVICE_UUID,
+                            )
+                        ):
+                            score += 100
+                        if EDIFIER_MFR_COMPANY_ID in (adv.manufacturer_data or {}):
+                            score += 50
+                        if "ble" in name:
+                            score += 30
+                        if score > best_score:
+                            best_score = score
+                            retry_target = dev
+                except Exception:
+                    pass
+                client, service, detected_model = await _attempt_connect(retry_target)
+
             notify_char = service.get_characteristic(M60_NOTIFY_CHAR_UUID)
             write_char = service.get_characteristic(M60_WRITE_CHAR_UUID)
             if notify_char is None or write_char is None:
@@ -432,7 +503,7 @@ class M60Controller:
             return self.state.to_dict()
         except Exception as exc:
             try:
-                if client.is_connected:
+                if client is not None and client.is_connected:
                     await client.disconnect()
             except Exception:
                 pass
