@@ -47,12 +47,121 @@ use crate::simulator::SimulatedEdifierDevice;
 const MAX_FRAME_LOGS: usize = 200;
 const BLE_CONFIRMED_SCORE: u32 = 30;
 
-#[cfg(target_os = "linux")]
 #[derive(PartialEq, Eq)]
 enum BtDeviceStatus {
     Connected,
     PairedDisconnected,
     Other,
+}
+
+#[cfg(target_os = "windows")]
+fn find_win_bt_device(
+    mac: u64,
+) -> Option<windows::Win32::Devices::Bluetooth::BLUETOOTH_DEVICE_INFO> {
+    use windows::Win32::Devices::Bluetooth::{
+        BluetoothFindDeviceClose, BluetoothFindFirstDevice, BluetoothFindNextDevice,
+        BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS,
+    };
+    use windows::Win32::Foundation::{BOOL, HANDLE};
+
+    unsafe {
+        let search_params = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+            dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
+            fReturnAuthenticated: BOOL(1),
+            fReturnRemembered: BOOL(1),
+            fReturnUnknown: BOOL(0),
+            fReturnConnected: BOOL(1),
+            fIssueInquiry: BOOL(0),
+            cTimeoutMultiplier: 0,
+            hRadio: HANDLE::default(),
+        };
+        let mut device_info = BLUETOOTH_DEVICE_INFO {
+            dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+            ..Default::default()
+        };
+        let Ok(h_find) = BluetoothFindFirstDevice(&search_params, &mut device_info) else {
+            return None;
+        };
+        let mut matched = None;
+        loop {
+            if device_info.Address.Anonymous.ullLong == mac {
+                matched = Some(device_info);
+                break;
+            }
+            if BluetoothFindNextDevice(h_find, &mut device_info).is_err() {
+                break;
+            }
+        }
+        let _ = BluetoothFindDeviceClose(h_find);
+        matched
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_win_bt_audio_state(mac: u64, enable: bool) -> bool {
+    use windows::core::GUID;
+    use windows::Win32::Devices::Bluetooth::{
+        BluetoothFindFirstRadio, BluetoothFindRadioClose, BluetoothSetServiceState,
+        BLUETOOTH_FIND_RADIO_PARAMS, BLUETOOTH_SERVICE_DISABLE, BLUETOOTH_SERVICE_ENABLE,
+    };
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+
+    let Some(device_info) = find_win_bt_device(mac) else {
+        return false;
+    };
+    let audio_sink_guid = GUID::from_u128(0x0000110b_0000_1000_8000_00805f9b34fb);
+    let avrcp_guid = GUID::from_u128(0x0000110e_0000_1000_8000_00805f9b34fb);
+
+    unsafe {
+        let radio_params = BLUETOOTH_FIND_RADIO_PARAMS {
+            dwSize: std::mem::size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
+        };
+        let mut h_radio = HANDLE::default();
+        if let Ok(h_radio_find) = BluetoothFindFirstRadio(&radio_params, &mut h_radio) {
+            let _ = BluetoothFindRadioClose(h_radio_find);
+        }
+
+        let ok = if enable {
+            let _ = BluetoothSetServiceState(
+                h_radio,
+                &device_info,
+                &audio_sink_guid,
+                BLUETOOTH_SERVICE_DISABLE,
+            );
+            let res = BluetoothSetServiceState(
+                h_radio,
+                &device_info,
+                &audio_sink_guid,
+                BLUETOOTH_SERVICE_ENABLE,
+            );
+            let _ = BluetoothSetServiceState(
+                h_radio,
+                &device_info,
+                &avrcp_guid,
+                BLUETOOTH_SERVICE_ENABLE,
+            );
+            res == 0
+        } else {
+            let res = BluetoothSetServiceState(
+                h_radio,
+                &device_info,
+                &audio_sink_guid,
+                BLUETOOTH_SERVICE_DISABLE,
+            );
+            let _ = BluetoothSetServiceState(
+                h_radio,
+                &device_info,
+                &avrcp_guid,
+                BLUETOOTH_SERVICE_DISABLE,
+            );
+            res == 0
+        };
+
+        if !h_radio.is_invalid() {
+            let _ = CloseHandle(h_radio);
+        }
+        ok
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -568,74 +677,267 @@ impl BleController {
         score
     }
 
-    #[cfg(target_os = "linux")]
-    fn is_bt_mac(addr: &str) -> bool {
-        let parts: Vec<&str> = addr.trim().split(':').collect();
-        parts.len() == 6
-            && parts
-                .iter()
-                .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    #[allow(dead_code)]
+    fn parse_bt_mac_u64(addr: &str) -> Option<u64> {
+        let trimmed = addr.trim();
+        let parts: Vec<&str> = if trimmed.contains(':') {
+            trimmed.split(':').collect()
+        } else if trimmed.contains('-') {
+            trimmed.split('-').collect()
+        } else {
+            return None;
+        };
+        if parts.len() != 6 {
+            return None;
+        }
+        let mut val: u64 = 0;
+        for part in parts {
+            if part.len() != 2 || !part.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let byte = u8::from_str_radix(part, 16).ok()?;
+            val = (val << 8) | u64::from(byte);
+        }
+        Some(val)
     }
 
-    #[cfg(target_os = "linux")]
-    async fn bt_device_status_linux(mac: &str) -> BtDeviceStatus {
-        let Ok(Ok(out)) = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::process::Command::new("bluetoothctl")
-                .args(["info", mac])
-                .output(),
-        )
-        .await
-        else {
-            return BtDeviceStatus::Other;
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut paired = false;
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line == "Connected: yes" || line == "BREDR.Connected: yes" {
-                return BtDeviceStatus::Connected;
+    #[allow(dead_code)]
+    fn is_bt_mac(addr: &str) -> bool {
+        Self::parse_bt_mac_u64(addr).is_some()
+    }
+
+    async fn bt_device_status(addr: &str) -> BtDeviceStatus {
+        #[cfg(target_os = "linux")]
+        {
+            if !Self::is_bt_mac(addr) {
+                return BtDeviceStatus::Other;
             }
-            if line == "Paired: yes" || line == "BREDR.Paired: yes" {
-                paired = true;
+            let Ok(Ok(out)) = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new("bluetoothctl")
+                    .args(["info", addr])
+                    .output(),
+            )
+            .await
+            else {
+                return BtDeviceStatus::Other;
+            };
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut paired = false;
+            for raw in text.lines() {
+                let line = raw.trim();
+                if line == "Connected: yes" || line == "BREDR.Connected: yes" {
+                    return BtDeviceStatus::Connected;
+                }
+                if line == "Paired: yes" || line == "BREDR.Paired: yes" {
+                    paired = true;
+                }
+            }
+            if paired {
+                BtDeviceStatus::PairedDisconnected
+            } else {
+                BtDeviceStatus::Other
             }
         }
-        if paired {
-            BtDeviceStatus::PairedDisconnected
-        } else {
+
+        #[cfg(target_os = "windows")]
+        {
+            let Some(mac) = Self::parse_bt_mac_u64(addr) else {
+                return BtDeviceStatus::Other;
+            };
+            let Ok(res) = tokio::task::spawn_blocking(move || find_win_bt_device(mac)).await else {
+                return BtDeviceStatus::Other;
+            };
+            match res {
+                Some(info) => {
+                    if info.fConnected.as_bool() {
+                        BtDeviceStatus::Connected
+                    } else if info.fRemembered.as_bool() || info.fAuthenticated.as_bool() {
+                        BtDeviceStatus::PairedDisconnected
+                    } else {
+                        BtDeviceStatus::Other
+                    }
+                }
+                None => BtDeviceStatus::Other,
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"
+ObjC.import('IOBluetooth');
+function run(argv) {
+  var target = String(argv[0] || '').toLowerCase().replace(/[:-]/g, '');
+  var isMac = /^[0-9a-f]{12}$/.test(target);
+  var raw = $.IOBluetoothDevice.pairedDevices();
+  var list = raw ? ObjC.unwrap(raw) : [];
+  var anyMatched = false;
+  for (var i = 0; i < list.length; i++) {
+    var d = list[i];
+    var matched = isMac
+      ? String(ObjC.unwrap(d.addressString()) || '').toLowerCase().replace(/[:-]/g, '') === target
+      : String(ObjC.unwrap(d.name()) || '').toLowerCase().indexOf('edifier') !== -1;
+    if (matched) {
+      anyMatched = true;
+      if (d.isConnected()) {
+        return 'CONNECTED';
+      }
+    }
+  }
+  return anyMatched ? 'PAIRED_DISCONNECTED' : 'OTHER';
+}
+"#;
+            let Ok(Ok(out)) = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new("osascript")
+                    .args(["-l", "JavaScript", "-e", script, addr])
+                    .output(),
+            )
+            .await
+            else {
+                return BtDeviceStatus::Other;
+            };
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            match stdout.trim() {
+                "CONNECTED" => BtDeviceStatus::Connected,
+                "PAIRED_DISCONNECTED" => BtDeviceStatus::PairedDisconnected,
+                _ => BtDeviceStatus::Other,
+            }
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            let _ = addr;
             BtDeviceStatus::Other
         }
     }
 
-    #[cfg(target_os = "linux")]
-    async fn connect_bt_linux(mac: &str) -> Result<(), String> {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(12),
-            tokio::process::Command::new("bluetoothctl")
-                .args(["connect", mac])
-                .output(),
-        )
-        .await;
-        for _ in 0..10 {
-            if Self::bt_device_status_linux(mac).await == BtDeviceStatus::Connected {
+    async fn connect_bt_device(addr: &str) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(12),
+                tokio::process::Command::new("bluetoothctl")
+                    .args(["connect", addr])
+                    .output(),
+            )
+            .await;
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(mac) = Self::parse_bt_mac_u64(addr) {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(12),
+                    tokio::task::spawn_blocking(move || set_win_bt_audio_state(mac, true)),
+                )
+                .await;
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"
+ObjC.import('IOBluetooth');
+function run(argv) {
+  var target = String(argv[0] || '').toLowerCase().replace(/[:-]/g, '');
+  var isMac = /^[0-9a-f]{12}$/.test(target);
+  var raw = $.IOBluetoothDevice.pairedDevices();
+  var list = raw ? ObjC.unwrap(raw) : [];
+  for (var i = 0; i < list.length; i++) {
+    var d = list[i];
+    var matched = isMac
+      ? String(ObjC.unwrap(d.addressString()) || '').toLowerCase().replace(/[:-]/g, '') === target
+      : String(ObjC.unwrap(d.name()) || '').toLowerCase().indexOf('edifier') !== -1;
+    if (matched) {
+      d.openConnection();
+    }
+  }
+}
+"#;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(12),
+                tokio::process::Command::new("osascript")
+                    .args(["-l", "JavaScript", "-e", script, addr])
+                    .output(),
+            )
+            .await;
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            let _ = addr;
+        }
+
+        for _ in 0..15 {
+            if Self::bt_device_status(addr).await == BtDeviceStatus::Connected {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         Err(format!(
-            "Could not connect to {mac} over Bluetooth. Please connect to the speaker in your system Bluetooth settings first, then click Connect."
+            "Could not connect to {addr} over Bluetooth. Please connect to the speaker in your system Bluetooth settings first, then click Connect."
         ))
     }
 
-    #[cfg(target_os = "linux")]
-    async fn disconnect_bt_linux(mac: &str) {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(8),
-            tokio::process::Command::new("bluetoothctl")
-                .args(["disconnect", mac])
-                .output(),
-        )
-        .await;
+    async fn disconnect_bt_device(addr: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            if Self::is_bt_mac(addr) {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    tokio::process::Command::new("bluetoothctl")
+                        .args(["disconnect", addr])
+                        .output(),
+                )
+                .await;
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(mac) = Self::parse_bt_mac_u64(addr) {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    tokio::task::spawn_blocking(move || set_win_bt_audio_state(mac, false)),
+                )
+                .await;
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"
+ObjC.import('IOBluetooth');
+function run(argv) {
+  var target = String(argv[0] || '').toLowerCase().replace(/[:-]/g, '');
+  var isMac = /^[0-9a-f]{12}$/.test(target);
+  var raw = $.IOBluetoothDevice.pairedDevices();
+  var list = raw ? ObjC.unwrap(raw) : [];
+  for (var i = 0; i < list.length; i++) {
+    var d = list[i];
+    var matched = isMac
+      ? String(ObjC.unwrap(d.addressString()) || '').toLowerCase().replace(/[:-]/g, '') === target
+      : String(ObjC.unwrap(d.name()) || '').toLowerCase().indexOf('edifier') !== -1;
+    if (matched && d.isConnected()) {
+      d.closeConnection();
+    }
+  }
+}
+"#;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(8),
+                tokio::process::Command::new("osascript")
+                    .args(["-l", "JavaScript", "-e", script, addr])
+                    .output(),
+            )
+            .await;
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            let _ = addr;
+        }
     }
 
     async fn discover_edifier_service(
@@ -755,9 +1057,8 @@ impl BleController {
         self.emit_state();
 
         let connect_result: Result<(), String> = async {
-            #[cfg(target_os = "linux")]
-            if Self::is_bt_mac(&clean_addr)
-                && Self::bt_device_status_linux(&clean_addr).await
+            if !preserve_reconnect
+                && Self::bt_device_status(&clean_addr).await
                     == BtDeviceStatus::PairedDisconnected
             {
                 {
@@ -766,7 +1067,7 @@ impl BleController {
                 }
                 self.emit_state();
 
-                Self::connect_bt_linux(&clean_addr).await?;
+                Self::connect_bt_device(&clean_addr).await?;
 
                 {
                     let mut st = self.state.lock().unwrap();
@@ -1003,14 +1304,9 @@ impl BleController {
             .clone()
             .or_else(|| self.reconnect_address.lock().unwrap().clone());
         let st = self.disconnect_inner(false).await;
-        #[cfg(target_os = "linux")]
         if let Some(addr) = prev_addr {
-            if Self::is_bt_mac(&addr) {
-                Self::disconnect_bt_linux(&addr).await;
-            }
+            Self::disconnect_bt_device(&addr).await;
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = prev_addr;
         st
     }
 

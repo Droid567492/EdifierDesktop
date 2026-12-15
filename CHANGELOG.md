@@ -2,6 +2,12 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.9] - 2026-12-15
+- **Cross-Platform Bluetooth-First Connect & Full Disconnect (Windows, macOS, Linux)**:
+  - Before opening BLE on manual **Connect**, checks whether the paired speaker is currently disconnected and automatically connects the system Bluetooth audio link first across **Windows** (Win32 `BluetoothSetServiceState` A2DP Audio Sink + AVRCP), **macOS** (`IOBluetoothDevice.openConnection`), and **Linux** (`bluetoothctl connect`), waiting briefly for the speaker's BLE radio to wake and resetting the BLE adapter cache.
+  - Shows a clear warning to connect via system Bluetooth settings if the audio link cannot be established instead of failing with repeated BLE GATT errors.
+  - Pressing **Disconnect** in the app now disconnects both the BLE control link and the system Bluetooth audio device across all three platforms (`BluetoothSetServiceState` disable on Windows, `closeConnection` on macOS, `bluetoothctl disconnect` on Linux).
+
 ## [v2.0.0-beta.8] - 2026-12-15
 - **Linux Bluetooth-First Connect & Full Disconnect**:
   - When connecting on Linux to a paired-but-disconnected Classic Bluetooth device (`Paired: yes`), runs `bluetoothctl connect <MAC>` first, verifies `Connected: yes`, resets the `btleplug` BlueZ adapter cache, and waits for a confirmed BLE advertisement (`EDIFIER BLE` / Edifier company data / service UUID, `score >= 30`) before initiating BLE GATT discovery.
