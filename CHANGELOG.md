@@ -2,6 +2,11 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.11] - 2026-12-15
+- **Dual-MAC Classic Bluetooth & BLE Fix (Linux, Windows, macOS)**:
+  - Collapses Classic Bluetooth audio and BLE (`EDIFIER BLE`) entries into a single recognized speaker entry during scans even when they use separate MAC addresses, and includes paired Classic speakers when BLE isn't advertising yet.
+  - Resolves and persists the speaker's Classic Bluetooth audio MAC (`last_classic_mac`) alongside its BLE control address so Bluetooth-first connect, full Bluetooth audio disconnect, and automatic power-on presence detection all target the real Classic + BLE endpoints cleanly.
+
 ## [v2.0.0-beta.10] - 2026-12-15
 - **Auto-Connect on Speaker Power-On**: Automatically detects across Windows, macOS, and Linux when your saved speaker powers on and connects to the PC over Bluetooth, then connects the app's BLE control link without requiring a manual click (respects **Disconnect** until Bluetooth drops and reconnects).
 - **Single-Entry Device Scan**: Merges duplicate `EDIFIER BLE` entries into the recognized speaker item (`EDIFIER M60` / `EDIFIER M90`) during BLE scans.
