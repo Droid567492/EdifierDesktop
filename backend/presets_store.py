@@ -200,6 +200,13 @@ class PresetsStore:
                 self._data["last_device_name"] = name
             self._save_locked()
 
+    def clear_last_device(self) -> dict:
+        with self._lock:
+            self._data["last_device_address"] = None
+            self._data["last_device_name"] = None
+            self._save_locked()
+            return self._settings_locked()
+
     def set_hotkey_settings(self, enabled: bool, lock_usb_100: bool) -> dict:
         with self._lock:
             self._data["hotkey_sync_enabled"] = bool(enabled)

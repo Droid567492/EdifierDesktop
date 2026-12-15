@@ -687,6 +687,13 @@ def create_app(
         await ctx.broadcast("settings", settings)
         return {"settings": settings}
 
+    @app.post("/api/settings/last-device/clear")
+    async def clear_last_device_endpoint() -> dict[str, Any]:
+        ctx.store.clear_last_device()
+        settings = ctx.enriched_settings()
+        await ctx.broadcast("settings", settings)
+        return {"settings": settings}
+
     # ------------------------------------------------------------------
     # WebSocket Live Updates
     # ------------------------------------------------------------------

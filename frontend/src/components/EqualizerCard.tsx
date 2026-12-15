@@ -290,7 +290,7 @@ export function EqualizerCard({
                     onBlur={(e) =>
                       onUpdateBand(band.index, band.gain_db, band.freq, Number(e.target.value))
                     }
-                    title="Q-Factor raw register"
+                    title="Q-Factor raw register (reverts to 7 on M60 FW 2.4.1)"
                   />
                 )}
               </div>
@@ -298,6 +298,25 @@ export function EqualizerCard({
           </div>
         ))}
       </div>
+
+      {showAdvanced && !isM90 && (
+        <div
+          style={{
+            fontSize: 11.5,
+            lineHeight: 1.45,
+            color: 'var(--text-secondary)',
+            padding: '8px 10px',
+            borderRadius: 8,
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          <strong style={{ color: 'var(--text-primary)' }}>M60 FW 2.4.1 note:</strong>{' '}
+          Hardware readback resets raw Q to <code className="mono">7</code> (<code className="mono">0x07</code>) on
+          all bands, and custom center frequencies are stored in BLE memory with unverified acoustic DSP effect. Band
+          gain sliders apply normally.
+        </div>
+      )}
 
       {/* Saved Local Profiles */}
       <div

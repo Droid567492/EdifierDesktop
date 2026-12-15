@@ -827,6 +827,9 @@ class M60Controller:
             cmd_set_custom_eq_band(updated, model=self.state.model), expect_reply=True
         )
         self.state.custom_eq.bands[index] = updated
+        if freq is not None or q_raw is not None:
+            # Re-read 0x43 so hardware-enforced defaults (e.g. M60 FW 2.4.1 resetting q_raw to 0x07) reflect accurately.
+            await self._send_frame(cmd_query_custom_eq(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 

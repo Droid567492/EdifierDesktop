@@ -186,4 +186,7 @@ export const api = {
 
   resetDismissedAlerts: () =>
     postJson<{ settings: AppSettings }>('/api/settings/alerts/reset'),
+
+  clearLastDevice: () =>
+    postJson<{ settings: AppSettings }>('/api/settings/last-device/clear'),
 }

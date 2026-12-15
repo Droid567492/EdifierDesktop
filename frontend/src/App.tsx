@@ -640,6 +640,10 @@ export default function App() {
           const res = await api.connectBle(addr)
           setBle(res.ble_state)
         }}
+        onClearLastDevice={async () => {
+          const res = await api.clearLastDevice()
+          setSettings(res.settings)
+        }}
       />
 
       <footer className="app-footer">

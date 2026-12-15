@@ -12,6 +12,7 @@ interface DeviceModalProps {
   onDontShowAgain: (alertId: string) => void
   onClose: () => void
   onConnect: (address: string) => Promise<void>
+  onClearLastDevice?: () => Promise<void>
 }
 
 export function DeviceModal({
@@ -22,6 +23,7 @@ export function DeviceModal({
   onDontShowAgain,
   onClose,
   onConnect,
+  onClearLastDevice,
 }: DeviceModalProps) {
   const [devices, setDevices] = useState<ScannedDevice[]>([])
   const [scanning, setScanning] = useState(false)
@@ -106,17 +108,36 @@ export function DeviceModal({
                 {lastAddress}
               </div>
             </div>
-            <button
-              className="btn btn-primary"
-              disabled={connectingAddr !== null}
-              onClick={() => void handleConnect(lastAddress)}
-            >
-              {connectingAddr === lastAddress ? (
-                <Loader2 size={14} className="spin" />
-              ) : (
-                'Reconnect'
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              {onClearLastDevice && (
+                <button
+                  className="btn"
+                  disabled={connectingAddr !== null}
+                  onClick={async () => {
+                    try {
+                      await onClearLastDevice()
+                      setManualAddr('')
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Failed to clear saved device')
+                    }
+                  }}
+                  title="Forget saved speaker address"
+                >
+                  Forget
+                </button>
               )}
-            </button>
+              <button
+                className="btn btn-primary"
+                disabled={connectingAddr !== null}
+                onClick={() => void handleConnect(lastAddress)}
+              >
+                {connectingAddr === lastAddress ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  'Reconnect'
+                )}
+              </button>
+            </div>
           </div>
         )}
 

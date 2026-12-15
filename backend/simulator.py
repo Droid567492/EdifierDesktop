@@ -263,7 +263,8 @@ class SimulatedM60Device:
                     index=band.index,
                     freq=band.freq,
                     gain_code=max(0x00, min(0x0C, band.gain_code)),
-                    q_raw=band.q_raw,
+                    # M60 FW 2.4.1 reverts raw Q to 0x07 on 0x43 readback across all bands.
+                    q_raw=0x07,
                     filter_raw=band.filter_raw,
                 )
                 if 0 <= clamped.index < len(self.custom_eq.bands):
