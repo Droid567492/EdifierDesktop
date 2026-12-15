@@ -19,9 +19,12 @@ cask "edifier-desktop" do
   end
 
   zap trash: [
+    "~/Library/Application Support/com.Droid567492.EdifierDesktop",
     "~/Library/Application Support/com.droid567492.edifierdesktop",
     "~/Library/Application Support/EdifierDesktop",
+    "~/Library/Caches/com.droid567492.edifierdesktop",
     "~/Library/Caches/EdifierDesktop",
+    "~/Library/WebKit/com.droid567492.edifierdesktop",
     "~/Library/LaunchAgents/com.droid567492.edifierdesktop.plist",
     "~/Library/Preferences/com.droid567492.edifierdesktop.plist",
   ]

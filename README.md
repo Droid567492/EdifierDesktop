@@ -117,6 +117,27 @@ Over **USB-C** (Edifier USB VID `0x2D99`, e.g. `PID 0xA094` on M60), the speaker
 1. **Close the EDIFIER ConneX phone app**: Both M60 and M90 accept only **one active BLE connection at a time**.
 2. **Speaker not showing up when idle**: On some firmware versions (such as M60 `2.4.1` or M90 `2.5.1`), BLE advertising (`0000f600-...` / `00004503-...`) or GATT service exposure (`4809f601-...` / `48094503-...`) can sleep while idle. Wake the speaker by playing audio or toggling Bluetooth/power, then rescan.
 3. **Changing LDAC drops Bluetooth**: Writing LDAC (`0x49` on M60, `0x92` on M90) can drop Classic BT and BLE momentarily; on M60 it may also reset smart-light sensitivity to `High`.
+4. **M60 FW `2.4.1` custom EQ (`0x44` / `0x43`) behavior**: Per acoustic & BLE testing reported in [`kralonur/edifier-speakers-ble#1`](https://github.com/kralonur/edifier-speakers-ble/issues/1), M60 FW `2.4.1` reverts custom raw `Q` values back to `0x07` (`7`) on `0x43` hardware readback, and custom center frequencies are stored in BLE memory with unverified acoustic DSP effect. Band gain sliders work normally.
+
+### macOS Clean Reinstall & Bluetooth Cache Reset
+
+If macOS fails to reconnect to your speaker after an app/system restart, remove the app, saved configuration, and cached CoreBluetooth state before reinstalling:
+
+```bash
+rm -rf "/Applications/Edifier Desktop.app"
+rm -rf "$HOME/Library/Application Support/com.Droid567492.EdifierDesktop" \
+       "$HOME/Library/Application Support/com.droid567492.edifierdesktop" \
+       "$HOME/Library/Application Support/EdifierDesktop" \
+       "$HOME/Library/Caches/com.droid567492.edifierdesktop" \
+       "$HOME/Library/Caches/EdifierDesktop" \
+       "$HOME/Library/WebKit/com.droid567492.edifierdesktop" \
+       "$HOME/Library/Preferences/com.droid567492.edifierdesktop.plist" \
+       "$HOME/Library/LaunchAgents/com.droid567492.edifierdesktop.plist"
+tccutil reset BluetoothAll com.droid567492.edifierdesktop
+sudo pkill bluetoothd
+```
+
+Then power-cycle the speaker (making sure the EDIFIER ConneX phone app is closed) and reinstall Edifier Desktop.
 
 ## Building from Source
 

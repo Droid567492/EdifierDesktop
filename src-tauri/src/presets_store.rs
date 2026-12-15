@@ -296,6 +296,14 @@ impl PresetsStore {
         self.save_locked(&cfg);
     }
 
+    pub fn clear_last_device(&self) -> SettingsSnapshot {
+        let mut cfg = self.data.lock().unwrap();
+        cfg.last_device_address = None;
+        cfg.last_device_name = None;
+        self.save_locked(&cfg);
+        Self::settings_from(&cfg)
+    }
+
     pub fn set_hotkey_settings(&self, enabled: bool, lock_usb_100: bool) -> SettingsSnapshot {
         let mut cfg = self.data.lock().unwrap();
         cfg.hotkey_sync_enabled = enabled;

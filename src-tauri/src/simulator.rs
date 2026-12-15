@@ -249,7 +249,11 @@ impl SimulatedEdifierDevice {
                 } else {
                     None
                 };
-                if let Some(b) = parsed {
+                if let Some(mut b) = parsed {
+                    if self.model == SpeakerModel::M60 {
+                        // M60 FW 2.4.1 reverts raw Q to 0x07 on 0x43 readback across all bands.
+                        b.q_raw = 0x07;
+                    }
                     let idx = b.index as usize;
                     if idx < self.custom_eq.bands.len() {
                         self.custom_eq.bands[idx] = b;

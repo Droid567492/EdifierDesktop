@@ -599,6 +599,14 @@ async fn reset_dismissed_alerts(ctx: State<'_, Arc<AppContext>>) -> Result<Setti
     Ok(SettingsResponse { settings })
 }
 
+#[tauri::command(rename_all = "snake_case")]
+async fn clear_last_device(ctx: State<'_, Arc<AppContext>>) -> Result<SettingsResponse, String> {
+    let _ = ctx.store.clear_last_device();
+    let settings = ctx.enriched_settings(None);
+    ctx.emit_event("settings", &settings);
+    Ok(SettingsResponse { settings })
+}
+
 // ---------------------------------------------------------------------------
 // Entry Point
 // ---------------------------------------------------------------------------
@@ -763,6 +771,7 @@ pub fn run() {
             apply_update,
             dismiss_alert,
             reset_dismissed_alerts,
+            clear_last_device,
         ]);
 
     builder

@@ -175,4 +175,7 @@ export const api = {
 
   resetDismissedAlerts: () =>
     callCommand<{ settings: AppSettings }>('reset_dismissed_alerts'),
+
+  clearLastDevice: () =>
+    callCommand<{ settings: AppSettings }>('clear_last_device'),
 }

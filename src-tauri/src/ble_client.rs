@@ -236,59 +236,80 @@ impl BleController {
         SpeakerModel::from_str(&model_str).unwrap_or(SpeakerModel::M60)
     }
 
-    async fn get_ready_adapter(&self) -> Result<Adapter, String> {
-        let adapter = {
-            let mut guard = self.adapter.lock().await;
-            if let Some((_, existing)) = guard.as_ref() {
-                existing.clone()
-            } else {
-                let manager = Manager::new()
-                    .await
-                    .map_err(|e| format!("Failed to initialize Bluetooth manager: {e}"))?;
-                let adapters = manager
-                    .adapters()
-                    .await
-                    .map_err(|e| format!("Failed to enumerate Bluetooth adapters: {e}"))?;
-                let first = adapters
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| "No Bluetooth Low Energy adapter found on this system.".to_string())?;
-                *guard = Some((manager, first.clone()));
-                first
-            }
-        };
+    async fn reset_adapter_cache(&self) {
+        *self.adapter.lock().await = None;
+    }
 
-        // On macOS CoreBluetooth, CBCentralManager starts asynchronously in Unknown state;
-        // calling start_scan before PoweredOn silently produces zero peripherals.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
-        loop {
-            match adapter.adapter_state().await {
-                Ok(CentralState::PoweredOn) => return Ok(adapter),
-                Ok(CentralState::PoweredOff) => {
-                    return Err(
-                        "Bluetooth adapter is turned off. Enable Bluetooth and try again.".into(),
-                    );
+    async fn get_ready_adapter(&self) -> Result<Adapter, String> {
+        for attempt in 0..2 {
+            let (adapter, was_cached) = {
+                let mut guard = self.adapter.lock().await;
+                if let Some((_, existing)) = guard.as_ref() {
+                    (existing.clone(), true)
+                } else {
+                    let manager = Manager::new()
+                        .await
+                        .map_err(|e| format!("Failed to initialize Bluetooth manager: {e}"))?;
+                    let adapters = manager
+                        .adapters()
+                        .await
+                        .map_err(|e| format!("Failed to enumerate Bluetooth adapters: {e}"))?;
+                    let first = adapters
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| {
+                            "No Bluetooth Low Energy adapter found on this system.".to_string()
+                        })?;
+                    *guard = Some((manager, first.clone()));
+                    (first, false)
                 }
-                Ok(state) => {
-                    if tokio::time::Instant::now() >= deadline {
-                        #[cfg(target_os = "macos")]
-                        return Err(format!(
-                            "macOS Bluetooth adapter did not become ready (state: {state:?}). Ensure Bluetooth is enabled and allowed for Edifier Desktop in System Settings -> Privacy & Security -> Bluetooth."
-                        ));
-                        #[cfg(not(target_os = "macos"))]
-                        return Err(format!(
-                            "Bluetooth adapter is not ready (state: {state:?})."
-                        ));
+            };
+
+            // On macOS CoreBluetooth, CBCentralManager starts asynchronously in Unknown state;
+            // calling start_scan before PoweredOn silently produces zero peripherals.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+            let mut reinit_cached = false;
+            loop {
+                match adapter.adapter_state().await {
+                    Ok(CentralState::PoweredOn) => return Ok(adapter),
+                    Ok(CentralState::PoweredOff) => {
+                        return Err(
+                            "Bluetooth adapter is turned off. Enable Bluetooth and try again."
+                                .into(),
+                        );
+                    }
+                    Ok(state) => {
+                        if tokio::time::Instant::now() >= deadline {
+                            self.reset_adapter_cache().await;
+                            #[cfg(target_os = "macos")]
+                            return Err(format!(
+                                "macOS Bluetooth adapter did not become ready (state: {state:?}). Ensure Bluetooth is enabled and allowed for Edifier Desktop in System Settings -> Privacy & Security -> Bluetooth."
+                            ));
+                            #[cfg(not(target_os = "macos"))]
+                            return Err(format!(
+                                "Bluetooth adapter is not ready (state: {state:?})."
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        if was_cached && attempt == 0 {
+                            self.reset_adapter_cache().await;
+                            reinit_cached = true;
+                            break;
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            self.reset_adapter_cache().await;
+                            return Err(format!("Failed to query Bluetooth adapter state: {err}"));
+                        }
                     }
                 }
-                Err(err) => {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err(format!("Failed to query Bluetooth adapter state: {err}"));
-                    }
-                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
             }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            if reinit_cached {
+                continue;
+            }
         }
+        Err("Failed to initialize ready Bluetooth adapter.".into())
     }
 
     fn normalize_peripheral_id(raw: &str) -> String {
@@ -333,10 +354,10 @@ impl BleController {
     pub async fn scan(&self, timeout_secs: f64, show_all: bool) -> Result<Vec<ScannedDevice>, String> {
         let adapter = self.get_ready_adapter().await?;
         let wait_secs = timeout_secs.clamp(1.0, 20.0);
-        adapter
-            .start_scan(ScanFilter::default())
-            .await
-            .map_err(|e| format!("Failed to start BLE scan: {e}"))?;
+        if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
+            self.reset_adapter_cache().await;
+            return Err(format!("Failed to start BLE scan: {e}"));
+        }
         tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
         let _ = adapter.stop_scan().await;
 
@@ -514,7 +535,13 @@ impl BleController {
 
         let connect_result: Result<(), String> = async {
             let adapter = self.get_ready_adapter().await?;
-            let peripheral = Self::find_peripheral(&adapter, &clean_addr).await?;
+            let peripheral = match Self::find_peripheral(&adapter, &clean_addr).await {
+                Ok(p) => p,
+                Err(err) => {
+                    self.reset_adapter_cache().await;
+                    return Err(err);
+                }
+            };
             tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
                 .await
                 .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
@@ -1249,6 +1276,10 @@ impl BleController {
         let frame = cmd_set_custom_eq_band(&updated, model).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         self.state.lock().unwrap().custom_eq.bands[index as usize] = updated;
+        if freq.is_some() || q_raw.is_some() {
+            // Re-read 0x43 so hardware-enforced defaults (e.g. M60 FW 2.4.1 resetting q_raw to 0x07) reflect accurately.
+            let _ = self.send_frame(&cmd_query_custom_eq(), true, 4.0, true).await;
+        }
         self.emit_state();
         Ok(self.snapshot())
     }
