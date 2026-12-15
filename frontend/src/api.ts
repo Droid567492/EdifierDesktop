@@ -178,4 +178,7 @@ export const api = {
 
   clearLastDevice: () =>
     callCommand<{ settings: AppSettings }>('clear_last_device'),
+
+  openExternalUrl: (url: string) =>
+    callCommand<void>('open_external_url', { url }),
 }

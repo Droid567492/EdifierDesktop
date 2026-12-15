@@ -607,6 +607,39 @@ async fn clear_last_device(ctx: State<'_, Arc<AppContext>>) -> Result<SettingsRe
     Ok(SettingsResponse { settings })
 }
 
+#[tauri::command(rename_all = "snake_case")]
+async fn open_external_url(url: String) -> Result<(), String> {
+    let clean = url.trim().to_string();
+    if !(clean.starts_with("https://") || clean.starts_with("http://")) {
+        return Err("Only http/https URLs are allowed.".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", &clean])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Entry Point
 // ---------------------------------------------------------------------------
@@ -772,6 +805,7 @@ pub fn run() {
             dismiss_alert,
             reset_dismissed_alerts,
             clear_last_device,
+            open_external_url,
         ]);
 
     builder
