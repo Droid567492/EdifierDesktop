@@ -283,7 +283,7 @@ impl BleController {
     }
 
     async fn get_ready_adapter(&self) -> Result<Adapter, String> {
-        for attempt in 0..2 {
+        'outer: for attempt in 0..2 {
             let (adapter, was_cached) = {
                 let mut guard = self.adapter.lock().await;
                 if let Some((_, existing)) = guard.as_ref() {
@@ -310,7 +310,6 @@ impl BleController {
             // On macOS CoreBluetooth, CBCentralManager starts asynchronously in Unknown state;
             // calling start_scan before PoweredOn silently produces zero peripherals.
             let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
-            let mut reinit_cached = false;
             loop {
                 match adapter.adapter_state().await {
                     Ok(CentralState::PoweredOn) => return Ok(adapter),
@@ -336,8 +335,7 @@ impl BleController {
                     Err(err) => {
                         if was_cached && attempt == 0 {
                             self.reset_adapter_cache().await;
-                            reinit_cached = true;
-                            break;
+                            continue 'outer;
                         }
                         if tokio::time::Instant::now() >= deadline {
                             self.reset_adapter_cache().await;
@@ -346,9 +344,6 @@ impl BleController {
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-            if reinit_cached {
-                continue;
             }
         }
         Err("Failed to initialize ready Bluetooth adapter.".into())
