@@ -2,10 +2,10 @@
 
 use crate::protocol::{
     build_frame, db_to_gain_code, default_custom_eq_bands, opcode, parse_frame, CustomEqState,
-    EqBand, EqPreset, InputSource, LdacMode, M90EqPreset, M90InputSource, SmartLightSensitivity,
-    SmartLightTimer, SpeakerModel, SubOutLevel, DEFAULT_Q_RAW, HEADER_MAGIC, HEADER_MAGIC_ED,
-    HEADER_SETTER_ALT_ACK, HEADER_SPEAKER_REPLY, M60_INPUT_GROUP, M60_MAX_VOLUME,
-    M90_INPUT_GROUP, M90_MAX_VOLUME, MAX_DEVICE_NAME_BYTES,
+    EqBand, EqPreset, InputSource, LdacMode, M90EqPreset, M90InputSource, PairedBtDevice,
+    SmartLightSensitivity, SmartLightTimer, SpeakerModel, SubOutLevel, DEFAULT_Q_RAW,
+    HEADER_MAGIC, HEADER_MAGIC_ED, HEADER_SETTER_ALT_ACK, HEADER_SPEAKER_REPLY, M60_INPUT_GROUP,
+    M60_MAX_VOLUME, M90_INPUT_GROUP, M90_MAX_VOLUME, MAX_DEVICE_NAME_BYTES,
 };
 
 const M60_CAPABILITIES: [u8; 22] = [
@@ -40,6 +40,11 @@ pub struct SimulatedEdifierDevice {
     pub powered_off: bool,
     pub a2dp_state: u8,
     pub audio_decoding: u8,
+    pub channel_master: String,
+    pub power_on_volume: String,
+    pub paired_devices_max: u8,
+    pub paired_devices_connected: u8,
+    pub paired_devices: Vec<PairedBtDevice>,
 }
 
 impl SimulatedEdifierDevice {
@@ -83,6 +88,20 @@ impl SimulatedEdifierDevice {
                 powered_off: false,
                 a2dp_state: 0x03,
                 audio_decoding: 0x05,
+                channel_master: "right".into(),
+                power_on_volume: "range".into(),
+                paired_devices_max: 2,
+                paired_devices_connected: 1,
+                paired_devices: vec![
+                    PairedBtDevice {
+                        name: "Pixel 9".into(),
+                        mac: "66:55:44:33:22:11".into(),
+                    },
+                    PairedBtDevice {
+                        name: "MacBook Pro".into(),
+                        mac: "77:66:55:44:33:22".into(),
+                    },
+                ],
             },
             SpeakerModel::M60 => Self {
                 model,
@@ -118,6 +137,11 @@ impl SimulatedEdifierDevice {
                 powered_off: false,
                 a2dp_state: 0x03,
                 audio_decoding: 0x05,
+                channel_master: "right".into(),
+                power_on_volume: "range".into(),
+                paired_devices_max: 0,
+                paired_devices_connected: 0,
+                paired_devices: Vec::new(),
             },
         }
     }
@@ -359,6 +383,75 @@ impl SimulatedEdifierDevice {
             opcode::DISCONNECT_BT_AUDIO => {
                 self.a2dp_state = 0x03;
                 vec![]
+            }
+            opcode::QUERY_CHANNEL => {
+                let code = if self.channel_master == "left" {
+                    0x02
+                } else {
+                    0x01
+                };
+                reply(&[0x04, code])
+            }
+            opcode::SET_CHANNEL => {
+                if p.len() >= 2 {
+                    self.channel_master = if p[1] == 0x02 { "left" } else { "right" }.into();
+                }
+                reply(&[0x01])
+            }
+            opcode::QUERY_POWER_ON_VOLUME => {
+                let code = if self.power_on_volume == "restore" {
+                    0x01
+                } else {
+                    0x00
+                };
+                reply(&[0x00, code])
+            }
+            opcode::SET_POWER_ON_VOLUME => {
+                if p.len() >= 2 {
+                    self.power_on_volume =
+                        if p[1] == 0x01 { "restore" } else { "range" }.into();
+                    reply(&[p[0], p[1]])
+                } else {
+                    reply(&[0x00, 0x00])
+                }
+            }
+            opcode::QUERY_PAIRING_RECORD => {
+                let mut payload = vec![self.paired_devices_max, self.paired_devices_connected];
+                for dev in &self.paired_devices {
+                    let name_b = dev.name.as_bytes();
+                    if let Ok(mac_b) = crate::protocol::parse_mac_bytes(&dev.mac) {
+                        payload.push((name_b.len() + 6) as u8);
+                        payload.extend_from_slice(name_b);
+                        payload.extend_from_slice(&mac_b);
+                    }
+                }
+                reply(&payload)
+            }
+            opcode::CONNECT_PAIRED_DEVICE => {
+                if self.paired_devices_connected > 0 && !self.multipoint {
+                    reply(&[0x04])
+                } else {
+                    let next = (self.paired_devices_connected + 1).max(1);
+                    self.paired_devices_connected = next.min(self.paired_devices_max.max(1));
+                    reply(&[0x01])
+                }
+            }
+            opcode::DISCONNECT_PAIRED_DEVICE => {
+                self.paired_devices_connected = self.paired_devices_connected.saturating_sub(1);
+                reply(&[0x01])
+            }
+            opcode::FORGET_PAIRED_DEVICE => {
+                if p.len() >= 6 {
+                    let target = format!(
+                        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                        p[0], p[1], p[2], p[3], p[4], p[5]
+                    );
+                    self.paired_devices
+                        .retain(|d| !d.mac.eq_ignore_ascii_case(&target));
+                    self.paired_devices_connected =
+                        self.paired_devices_connected.min(self.paired_devices.len() as u8);
+                }
+                reply(&[0x01])
             }
             _ => vec![],
         }

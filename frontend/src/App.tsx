@@ -64,6 +64,11 @@ const INITIAL_BLE: BleState = {
   multipoint: false,
   power_save: false,
   timed_off_minutes: 0,
+  channel_master: 'right',
+  power_on_volume: 'range',
+  paired_devices_max: 0,
+  paired_devices_connected: 0,
+  paired_devices: [],
   a2dp_state_code: null,
   a2dp_state: 'unknown',
   audio_decoding_code: null,
@@ -93,6 +98,7 @@ const INITIAL_SETTINGS: AppSettings = {
   hotkey_sync_enabled: false,
   lock_usb_volume_on_sync: true,
   auto_check_updates: true,
+  auto_reconnect: true,
   dismissed_alerts: [],
   app_version: '2.0.0',
   platform: 'win32',
@@ -565,6 +571,42 @@ export default function App() {
               setBle(res.ble_state)
             })
           }
+          onSetChannelMaster={(side) =>
+            void runAction(async () => {
+              const res = await api.setChannelMaster(side)
+              setBle(res.ble_state)
+            })
+          }
+          onSetPowerOnVolume={(mode) =>
+            void runAction(async () => {
+              const res = await api.setPowerOnVolume(mode)
+              setBle(res.ble_state)
+            })
+          }
+          onRefreshPairedDevices={() =>
+            void runAction(async () => {
+              const res = await api.refreshPairedDevices()
+              setBle(res.ble_state)
+            })
+          }
+          onConnectPairedDevice={(mac) =>
+            void runAction(async () => {
+              const res = await api.connectPairedDevice(mac)
+              setBle(res.ble_state)
+            })
+          }
+          onDisconnectPairedDevice={(mac) =>
+            void runAction(async () => {
+              const res = await api.disconnectPairedDevice(mac)
+              setBle(res.ble_state)
+            })
+          }
+          onForgetPairedDevice={(mac) =>
+            void runAction(async () => {
+              const res = await api.forgetPairedDevice(mac)
+              setBle(res.ble_state)
+            })
+          }
           onSetMultipoint={(enabled) =>
             void runAction(async () => {
               const res = await api.setMultipoint(enabled)
@@ -616,6 +658,12 @@ export default function App() {
           onToggleAutostart={(enabled) =>
             void runAction(async () => {
               const res = await api.setAutostart(enabled)
+              setSettings(res.settings)
+            })
+          }
+          onToggleAutoReconnect={(enabled) =>
+            void runAction(async () => {
+              const res = await api.setAutoReconnect(enabled)
               setSettings(res.settings)
             })
           }

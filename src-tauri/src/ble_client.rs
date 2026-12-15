@@ -1,6 +1,7 @@
 //! Async Edifier M60 / M90 BLE controller (real btleplug hardware + Demo Mode simulator).
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,24 +18,28 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::protocol::{
-    cmd_cancel_timed_off, cmd_disconnect_bt_audio, cmd_playback, cmd_power_off_device,
-    cmd_query_a2dp_state, cmd_query_audio_decoding, cmd_query_capabilities,
+    build_frame_with_xor, cmd_cancel_timed_off, cmd_connect_paired_device, cmd_disconnect_bt_audio,
+    cmd_disconnect_paired_device, cmd_forget_paired_device, cmd_playback, cmd_power_off_device,
+    cmd_query_a2dp_state, cmd_query_audio_decoding, cmd_query_capabilities, cmd_query_channel,
     cmd_query_classic_mac, cmd_query_codec_m90, cmd_query_custom_eq, cmd_query_eq_preset,
     cmd_query_firmware, cmd_query_input, cmd_query_ldac, cmd_query_multipoint, cmd_query_name,
-    cmd_query_power_save, cmd_query_prompt_tone, cmd_query_smart_light, cmd_query_sub_out,
-    cmd_query_timed_off, cmd_query_volume, cmd_set_codec_m90, cmd_set_custom_eq_band,
+    cmd_query_pairing_record, cmd_query_power_on_volume, cmd_query_power_save,
+    cmd_query_prompt_tone, cmd_query_smart_light, cmd_query_sub_out, cmd_query_timed_off,
+    cmd_query_volume, cmd_set_channel, cmd_set_codec_m90, cmd_set_custom_eq_band,
     cmd_set_custom_eq_meta, cmd_set_eq_preset_code, cmd_set_input_code, cmd_set_ldac,
-    cmd_set_multipoint, cmd_set_name, cmd_set_power_save, cmd_set_prompt_tone,
-    cmd_set_smart_light, cmd_set_sub_out, cmd_set_timed_off, cmd_set_volume, compute_checksum,
-    decode_a2dp_state, decode_audio_decoding, decode_capabilities, decode_classic_mac,
-    decode_codec_m90, decode_custom_eq, decode_eq_preset_label, decode_firmware,
-    decode_input_label, decode_ldac, decode_multipoint, decode_name, decode_power_save,
-    decode_prompt_tone, decode_smart_light, decode_sub_out, decode_timed_off, decode_volume,
-    default_custom_eq_bands, describe_frame, m60_adv_uuid, m60_service_uuid, m90_adv_uuid,
-    m90_service_uuid, notify_char_uuid, opcode, parse_frame, to_hex_upper, write_char_uuid,
-    Capabilities, CustomEqState, EqBand, EqPreset, Frame, FrameReassembler, InputSource, LdacMode,
-    M90EqPreset, M90InputSource, PlaybackAction, ProtocolError, SmartLightSensitivity,
-    SmartLightTimer, SpeakerModel, SubOutLevel, HEADER_MAGIC_ED, M60_INPUT_GROUP, M60_MAX_VOLUME,
+    cmd_set_multipoint, cmd_set_name, cmd_set_power_on_volume, cmd_set_power_save,
+    cmd_set_prompt_tone, cmd_set_smart_light, cmd_set_sub_out, cmd_set_timed_off, cmd_set_volume,
+    compute_checksum, decode_a2dp_state, decode_audio_decoding, decode_capabilities,
+    decode_channel, decode_classic_mac, decode_codec_m90, decode_custom_eq,
+    decode_eq_preset_label, decode_firmware, decode_input_label, decode_ldac, decode_multipoint,
+    decode_name, decode_paired_action_status, decode_pairing_record, decode_power_on_volume,
+    decode_power_save, decode_prompt_tone, decode_smart_light, decode_sub_out, decode_timed_off,
+    decode_volume, default_custom_eq_bands, describe_frame, extract_xor_key_from_mfr_data,
+    m60_adv_uuid, m60_service_uuid, m90_adv_uuid, m90_service_uuid, notify_char_uuid, opcode,
+    parse_frame, to_hex_upper, write_char_uuid, Capabilities, CustomEqState, EqBand, EqPreset,
+    Frame, FrameReassembler, InputSource, LdacMode, M90EqPreset, M90InputSource, PairedBtDevice,
+    PlaybackAction, ProtocolError, SmartLightSensitivity, SmartLightTimer, SpeakerModel,
+    SubOutLevel, EDIFIER_MFR_COMPANY_ID, HEADER_MAGIC_ED, M60_INPUT_GROUP, M60_MAX_VOLUME,
     M90_INPUT_GROUP,
 };
 use crate::simulator::SimulatedEdifierDevice;
@@ -66,6 +71,11 @@ pub struct SpeakerState {
     pub multipoint: bool,
     pub power_save: bool,
     pub timed_off_minutes: u16,
+    pub channel_master: String,
+    pub power_on_volume: String,
+    pub paired_devices_max: u8,
+    pub paired_devices_connected: u8,
+    pub paired_devices: Vec<PairedBtDevice>,
     pub a2dp_state_code: Option<u8>,
     pub a2dp_state: String,
     pub audio_decoding_code: Option<u8>,
@@ -100,6 +110,11 @@ impl Default for SpeakerState {
             multipoint: false,
             power_save: false,
             timed_off_minutes: 0,
+            channel_master: "right".into(),
+            power_on_volume: "range".into(),
+            paired_devices_max: 0,
+            paired_devices_connected: 0,
+            paired_devices: Vec::new(),
             a2dp_state_code: None,
             a2dp_state: "unknown".into(),
             audio_decoding_code: None,
@@ -158,6 +173,7 @@ struct ActiveBleLink {
 struct Tasks {
     poll: Option<JoinHandle<()>>,
     settle: Option<JoinHandle<()>>,
+    reconnect: Option<JoinHandle<()>>,
 }
 
 pub struct BleController {
@@ -172,6 +188,11 @@ pub struct BleController {
     tasks: Arc<Mutex<Tasks>>,
     poll_cycle: Arc<Mutex<u64>>,
     event_sink: Mutex<Option<EventSink>>,
+    xor_key: Mutex<Option<u8>>,
+    last_emitted_json: Mutex<Option<String>>,
+    auto_reconnect_enabled: AtomicBool,
+    user_disconnected: AtomicBool,
+    reconnect_address: Mutex<Option<String>>,
 }
 
 impl BleController {
@@ -188,7 +209,21 @@ impl BleController {
             tasks: Arc::new(Mutex::new(Tasks::default())),
             poll_cycle: Arc::new(Mutex::new(0)),
             event_sink: Mutex::new(None),
+            xor_key: Mutex::new(None),
+            last_emitted_json: Mutex::new(None),
+            auto_reconnect_enabled: AtomicBool::new(true),
+            user_disconnected: AtomicBool::new(false),
+            reconnect_address: Mutex::new(None),
         })
+    }
+
+    pub fn set_auto_reconnect(&self, enabled: bool) {
+        self.auto_reconnect_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            if let Some(h) = self.tasks.lock().unwrap().reconnect.take() {
+                h.abort();
+            }
+        }
     }
 
     pub fn set_event_sink(&self, sink: EventSink) {
@@ -212,6 +247,13 @@ impl BleController {
     fn emit_state(&self) {
         let snap = self.snapshot();
         if let Ok(val) = serde_json::to_value(&snap) {
+            if let Ok(json) = serde_json::to_string(&val) {
+                let mut prev = self.last_emitted_json.lock().unwrap();
+                if prev.as_deref() == Some(json.as_str()) {
+                    return;
+                }
+                *prev = Some(json);
+            }
             self.emit("ble_state", val);
         }
     }
@@ -514,13 +556,24 @@ impl BleController {
     }
 
     pub async fn connect(self: &Arc<Self>, address: &str) -> Result<SpeakerState, String> {
+        self.connect_inner(address, false).await
+    }
+
+    async fn connect_inner(
+        self: &Arc<Self>,
+        address: &str,
+        preserve_reconnect: bool,
+    ) -> Result<SpeakerState, String> {
         let clean_addr = address.trim().to_string();
         if clean_addr.is_empty() {
             return Err("Bluetooth address is required.".into());
         }
 
-        self.disconnect().await;
+        self.disconnect_inner(preserve_reconnect).await;
         *self.sim.lock().unwrap() = None;
+        self.user_disconnected.store(false, Ordering::Relaxed);
+        *self.reconnect_address.lock().unwrap() = Some(clean_addr.clone());
+        *self.last_emitted_json.lock().unwrap() = None;
         {
             let mut st = self.state.lock().unwrap();
             *st = SpeakerState {
@@ -542,6 +595,13 @@ impl BleController {
                     return Err(err);
                 }
             };
+            let props = peripheral.properties().await.ok().flatten();
+            let detected_xor = props
+                .as_ref()
+                .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
+                .and_then(|d| extract_xor_key_from_mfr_data(d));
+            *self.xor_key.lock().unwrap() = detected_xor;
+            self.reassembler.lock().unwrap().set_xor_key(detected_xor);
             tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
                 .await
                 .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
@@ -722,14 +782,78 @@ impl BleController {
     }
 
     pub async fn disconnect(&self) -> SpeakerState {
+        self.disconnect_inner(false).await
+    }
+
+    async fn disconnect_inner(&self, preserve_reconnect: bool) -> SpeakerState {
+        if !preserve_reconnect {
+            self.user_disconnected.store(true, Ordering::Relaxed);
+            *self.reconnect_address.lock().unwrap() = None;
+            if let Some(h) = self.tasks.lock().unwrap().reconnect.take() {
+                h.abort();
+            }
+        }
         self.cleanup_link(true).await;
         *self.sim.lock().unwrap() = None;
+        *self.xor_key.lock().unwrap() = None;
+        self.reassembler.lock().unwrap().set_xor_key(None);
+        *self.last_emitted_json.lock().unwrap() = None;
         *self.state.lock().unwrap() = SpeakerState::default();
         self.emit_state();
         self.snapshot()
     }
 
-    async fn handle_unexpected_disconnect(&self) {
+    fn start_auto_reconnect_loop(self: &Arc<Self>) {
+        let mut tasks = self.tasks.lock().unwrap();
+        if let Some(existing) = tasks.reconnect.as_ref() {
+            if !existing.is_finished() {
+                return;
+            }
+        }
+        let self_arc = Arc::clone(self);
+        tasks.reconnect = Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let enabled = self_arc.auto_reconnect_enabled.load(Ordering::Relaxed);
+                let user_disc = self_arc.user_disconnected.load(Ordering::Relaxed);
+                let addr_opt = self_arc.reconnect_address.lock().unwrap().clone();
+                let (connected, demo) = {
+                    let st = self_arc.state.lock().unwrap();
+                    (st.connected, st.demo_mode)
+                };
+                if !enabled || user_disc || connected || demo {
+                    break;
+                }
+                let Some(addr) = addr_opt else {
+                    break;
+                };
+                match self_arc.connect_inner(&addr, true).await {
+                    Ok(_) => break,
+                    Err(_) => {
+                        if !self_arc.auto_reconnect_enabled.load(Ordering::Relaxed)
+                            || self_arc.user_disconnected.load(Ordering::Relaxed)
+                        {
+                            break;
+                        }
+                        {
+                            let mut st = self_arc.state.lock().unwrap();
+                            st.connected = false;
+                            st.connecting = false;
+                            st.last_error = None;
+                            st.notice = Some(
+                                "Speaker disconnected — waiting to auto-reconnect when it wakes..."
+                                    .into(),
+                            );
+                        }
+                        self_arc.emit_state();
+                    }
+                }
+            }
+            self_arc.tasks.lock().unwrap().reconnect = None;
+        }));
+    }
+
+    async fn handle_unexpected_disconnect(self: &Arc<Self>) {
         let was_connected = {
             let st = self.state.lock().unwrap();
             st.connected && !st.demo_mode
@@ -738,16 +862,23 @@ impl BleController {
             return;
         }
         self.cleanup_link(false).await;
+        let should_reconnect = self.auto_reconnect_enabled.load(Ordering::Relaxed)
+            && !self.user_disconnected.load(Ordering::Relaxed)
+            && self.reconnect_address.lock().unwrap().is_some();
         {
             let mut st = self.state.lock().unwrap();
             st.connected = false;
             st.connecting = false;
-            st.notice = Some(
-                "BLE connection closed. If you switched LDAC or disconnected BT audio, reconnect once the speaker finishes restarting its link."
-                    .into(),
-            );
+            st.notice = Some(if should_reconnect {
+                "Speaker disconnected — waiting to auto-reconnect when it wakes...".into()
+            } else {
+                "BLE connection closed. If you switched LDAC or disconnected BT audio, reconnect once the speaker finishes restarting its link.".into()
+            });
         }
         self.emit_state();
+        if should_reconnect {
+            self.start_auto_reconnect_loop();
+        }
     }
 
     fn handle_notify_bytes(&self, raw: &[u8]) {
@@ -892,6 +1023,47 @@ impl BleController {
                     state.audio_decoding = label;
                 }
             }
+            opcode::QUERY_CHANNEL if !p.is_empty() => {
+                if let Ok(side) = decode_channel(p) {
+                    state.channel_master = side.into();
+                }
+            }
+            opcode::QUERY_POWER_ON_VOLUME | opcode::SET_POWER_ON_VOLUME if !p.is_empty() => {
+                if let Ok(mode) = decode_power_on_volume(p) {
+                    state.power_on_volume = mode.into();
+                }
+            }
+            opcode::QUERY_PAIRING_RECORD if p.len() >= 2 => {
+                if let Ok(rec) = decode_pairing_record(p) {
+                    state.paired_devices_max = rec.max_connections;
+                    state.paired_devices_connected = rec.connected_count;
+                    state.paired_devices = rec.devices;
+                }
+            }
+            opcode::CONNECT_PAIRED_DEVICE
+            | opcode::DISCONNECT_PAIRED_DEVICE
+            | opcode::FORGET_PAIRED_DEVICE
+                if !p.is_empty() =>
+            {
+                if let Ok((_, label)) = decode_paired_action_status(p) {
+                    match label {
+                        "disable_hd_codec" => {
+                            state.notice =
+                                Some("Cannot connect paired BT device while HD codec is active.".into());
+                        }
+                        "enable_multipoint" => {
+                            state.notice = Some(
+                                "Another BT device is already connected (enable Multipoint first)."
+                                    .into(),
+                            );
+                        }
+                        "connected" => {
+                            state.notice = Some("Paired Bluetooth device updated.".into());
+                        }
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -966,8 +1138,18 @@ impl BleController {
             None
         };
 
+        let wire_bytes: Vec<u8> = {
+            let key = *self.xor_key.lock().unwrap();
+            if let Some(k) = key {
+                build_frame_with_xor(req.opcode, &req.payload, req.direction, req.magic, Some(k))
+                    .map_err(|e| e.to_string())?
+            } else {
+                raw_frame.to_vec()
+            }
+        };
+
         if let Err(e) = peripheral
-            .write(&write_char, raw_frame, WriteType::WithoutResponse)
+            .write(&write_char, &wire_bytes, WriteType::WithoutResponse)
             .await
         {
             self.pending.lock().unwrap().remove(&pending_key);
@@ -1029,6 +1211,9 @@ impl BleController {
                 cmd_query_multipoint(),
                 cmd_query_power_save(),
                 cmd_query_timed_off(),
+                cmd_query_channel(),
+                cmd_query_power_on_volume(),
+                cmd_query_pairing_record(),
             ]);
         } else {
             queries.extend([cmd_query_ldac(), cmd_query_smart_light()]);
@@ -1037,6 +1222,24 @@ impl BleController {
         for q in queries {
             if let Err(e) = self.send_frame(&q, true, 3.0, true).await {
                 log::warn!("Query failed ({}): {}", to_hex_upper(&q), e);
+            }
+        }
+        if model != SpeakerModel::M90 {
+            let caps = self.state.lock().unwrap().capabilities.clone();
+            if let Some(c) = caps {
+                let mut extra = Vec::new();
+                if c.channel_setting {
+                    extra.push(cmd_query_channel());
+                }
+                if c.power_on_volume_memory {
+                    extra.push(cmd_query_power_on_volume());
+                }
+                if c.pairing_record {
+                    extra.push(cmd_query_pairing_record());
+                }
+                for q in extra {
+                    let _ = self.send_frame(&q, true, 3.0, true).await;
+                }
             }
         }
         self.emit_state();
@@ -1481,6 +1684,12 @@ impl BleController {
     }
 
     pub async fn disconnect_bt_audio(&self) -> Result<SpeakerState, String> {
+        if self.current_model() == SpeakerModel::M90 {
+            return Err(
+                "Classic BT audio disconnect (0xCD) is not supported on Edifier M90. Use Paired Bluetooth Devices instead."
+                    .into(),
+            );
+        }
         let _ = self
             .send_frame(&cmd_disconnect_bt_audio(), false, 4.0, true)
             .await;
@@ -1493,6 +1702,61 @@ impl BleController {
                     .into(),
             );
         }
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_channel_master(&self, side: &str) -> Result<SpeakerState, String> {
+        let frame = cmd_set_channel(side).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self.send_frame(&cmd_query_channel(), true, 4.0, true).await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn set_power_on_volume(&self, mode: &str) -> Result<SpeakerState, String> {
+        let frame = cmd_set_power_on_volume(mode).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self
+            .send_frame(&cmd_query_power_on_volume(), true, 4.0, true)
+            .await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn refresh_paired_devices(&self) -> Result<SpeakerState, String> {
+        self.send_frame(&cmd_query_pairing_record(), true, 4.0, true)
+            .await?;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn connect_paired_device(&self, mac: &str) -> Result<SpeakerState, String> {
+        let frame = cmd_connect_paired_device(mac).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self
+            .send_frame(&cmd_query_pairing_record(), true, 4.0, true)
+            .await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn disconnect_paired_device(&self, mac: &str) -> Result<SpeakerState, String> {
+        let frame = cmd_disconnect_paired_device(mac).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self
+            .send_frame(&cmd_query_pairing_record(), true, 4.0, true)
+            .await;
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    pub async fn forget_paired_device(&self, mac: &str) -> Result<SpeakerState, String> {
+        let frame = cmd_forget_paired_device(mac).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self
+            .send_frame(&cmd_query_pairing_record(), true, 4.0, true)
+            .await;
         self.emit_state();
         Ok(self.snapshot())
     }

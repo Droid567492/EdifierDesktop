@@ -19,9 +19,25 @@ export interface Capabilities {
   eq_profile: number | null
   ldac_flag: number | null
   length: number
+  a2dp_disconnect?: boolean
+  timed_power_off?: boolean
+  power_off?: boolean
+  multipoint?: boolean
+  smart_light?: boolean
+  pairing_record?: boolean
+  power_saving?: boolean
+  channel_setting?: boolean
+  power_on_volume_memory?: boolean
+  sub_out?: boolean
 }
 
 export type SpeakerModel = 'm60' | 'm90'
+export type ChannelMaster = 'right' | 'left'
+export type PowerOnVolumeMode = 'range' | 'restore'
+export interface PairedBtDevice {
+  name: string
+  mac: string
+}
 export type InputSource = 'bluetooth' | 'usb' | 'hdmi' | 'optical' | 'aux'
 export type EqPreset =
   | 'music'
@@ -61,6 +77,11 @@ export interface BleState {
   multipoint: boolean
   power_save: boolean
   timed_off_minutes: number
+  channel_master: ChannelMaster
+  power_on_volume: PowerOnVolumeMode
+  paired_devices_max: number
+  paired_devices_connected: number
+  paired_devices: PairedBtDevice[]
   a2dp_state_code: number | null
   a2dp_state: string
   audio_decoding_code: number | null
@@ -110,6 +131,7 @@ export interface AppSettings {
   autostart_enabled?: boolean
   autostart_error?: string | null
   auto_check_updates?: boolean
+  auto_reconnect?: boolean
   dismissed_alerts?: string[]
   app_version?: string
   platform?: string

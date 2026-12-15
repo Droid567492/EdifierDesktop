@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub const EDIFIER_USB_VID: &str = "2D99";
 pub const EDIFIER_M60_USB_PID: &str = "A094";
+pub const EDIFIER_M90_USB_PID: &str = "A137";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UsbInterfaceInfo {
@@ -82,6 +83,7 @@ pub fn is_edifier_usb_endpoint_props(
     let friend_low = friendly.to_ascii_lowercase();
     if hw_low.contains("vid_2d99")
         && (hw_low.contains("pid_a094")
+            || hw_low.contains("pid_a137")
             || friend_low.contains("m90")
             || friend_low.contains("m60")
             || friend_low.contains("edifier"))
@@ -109,6 +111,7 @@ pub fn parse_linux_pactl_sinks(output: &str) -> Option<String> {
         if (low.contains("edifier") && (low.contains("m60") || low.contains("m90")))
             || low.contains("2d99")
             || low.contains("bestechnic")
+            || low.contains("jieli")
         {
             return Some(sink.to_string());
         }
@@ -246,6 +249,7 @@ mod win_audio {
                 continue;
             }
             if !iid_up.contains("PID_A094")
+                && !iid_up.contains("PID_A137")
                 && !low.contains("edifier")
                 && !low.contains("m60")
                 && !low.contains("m90")
@@ -387,6 +391,7 @@ mod linux_audio {
                 .unwrap_or_else(|_| "EDIFIER USB".into());
             let low = prod.to_ascii_lowercase();
             if pid != EDIFIER_M60_USB_PID
+                && pid != EDIFIER_M90_USB_PID
                 && !low.contains("edifier")
                 && !low.contains("m60")
                 && !low.contains("m90")
@@ -717,7 +722,7 @@ mod tests {
             true,
             "Speakers (EDIFIER M90)",
             "USB",
-            r"USB\VID_2D99&PID_A095&MI_00",
+            r"USB\VID_2D99&PID_A137&MI_00",
         ));
     }
 

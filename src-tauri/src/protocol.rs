@@ -52,6 +52,11 @@ pub const M90_MAX_VOLUME: u8 = 50;
 pub const M60_INPUT_GROUP: u8 = 0x0F;
 pub const M90_INPUT_GROUP: u8 = 0x1D;
 pub const MAX_DEVICE_NAME_BYTES: usize = 35;
+pub const EDIFIER_MFR_COMPANY_ID: u16 = 0x07E0;
+pub const PAYLOAD_XOR_KEY: u8 = 0xA5;
+pub const ADV_ENCRYPTION_XOR: u8 = 0x10;
+pub const CHANNEL_GROUP_MASTER: u8 = 0x04;
+pub const POWER_ON_VOLUME_GROUP: u8 = 0x00;
 
 pub const DEFAULT_BAND_FREQS: [u16; 6] = [62, 250, 1000, 4000, 8000, 16000];
 pub const M90_DEFAULT_BAND_FREQS: [u16; 9] =
@@ -110,6 +115,8 @@ impl SpeakerModel {
 pub mod opcode {
     pub const QUERY_SUB_OUT: u8 = 0x13;
     pub const SET_SUB_OUT: u8 = 0x14;
+    pub const QUERY_POWER_ON_VOLUME: u8 = 0x1B;
+    pub const SET_POWER_ON_VOLUME: u8 = 0x1C;
     pub const QUERY_CUSTOM_EQ: u8 = 0x43;
     pub const SET_CUSTOM_EQ_BAND: u8 = 0x44;
     pub const SET_CUSTOM_EQ_META: u8 = 0x47;
@@ -128,8 +135,14 @@ pub mod opcode {
     pub const SET_PROMPT_TONE: u8 = 0x87;
     pub const QUERY_CODEC_M90: u8 = 0x91;
     pub const SET_CODEC_M90: u8 = 0x92;
+    pub const QUERY_PAIRING_RECORD: u8 = 0xAD;
+    pub const CONNECT_PAIRED_DEVICE: u8 = 0xAE;
+    pub const DISCONNECT_PAIRED_DEVICE: u8 = 0xAF;
+    pub const FORGET_PAIRED_DEVICE: u8 = 0xB0;
     pub const QUERY_POWER_SAVE: u8 = 0xB1;
     pub const SET_POWER_SAVE: u8 = 0xB2;
+    pub const QUERY_CHANNEL: u8 = 0xBB;
+    pub const SET_CHANNEL: u8 = 0xBC;
     pub const MEDIA_PLAYBACK: u8 = 0xC2;
     pub const QUERY_A2DP_STATE: u8 = 0xC3;
     pub const SET_EQ_PRESET: u8 = 0xC4;
@@ -149,6 +162,8 @@ pub mod opcode {
         match op {
             QUERY_SUB_OUT => "QUERY_SUB_OUT",
             SET_SUB_OUT => "SET_SUB_OUT",
+            QUERY_POWER_ON_VOLUME => "QUERY_POWER_ON_VOLUME",
+            SET_POWER_ON_VOLUME => "SET_POWER_ON_VOLUME",
             QUERY_CUSTOM_EQ => "QUERY_CUSTOM_EQ",
             SET_CUSTOM_EQ_BAND => "SET_CUSTOM_EQ_BAND",
             SET_CUSTOM_EQ_META => "SET_CUSTOM_EQ_META",
@@ -167,8 +182,14 @@ pub mod opcode {
             SET_PROMPT_TONE => "SET_PROMPT_TONE",
             QUERY_CODEC_M90 => "QUERY_CODEC_M90",
             SET_CODEC_M90 => "SET_CODEC_M90",
+            QUERY_PAIRING_RECORD => "QUERY_PAIRING_RECORD",
+            CONNECT_PAIRED_DEVICE => "CONNECT_PAIRED_DEVICE",
+            DISCONNECT_PAIRED_DEVICE => "DISCONNECT_PAIRED_DEVICE",
+            FORGET_PAIRED_DEVICE => "FORGET_PAIRED_DEVICE",
             QUERY_POWER_SAVE => "QUERY_POWER_SAVE",
             SET_POWER_SAVE => "SET_POWER_SAVE",
+            QUERY_CHANNEL => "QUERY_CHANNEL",
+            SET_CHANNEL => "SET_CHANNEL",
             MEDIA_PLAYBACK => "MEDIA_PLAYBACK",
             QUERY_A2DP_STATE => "QUERY_A2DP_STATE",
             SET_EQ_PRESET => "SET_EQ_PRESET",
@@ -710,6 +731,39 @@ pub struct Capabilities {
     pub eq_profile: Option<u8>,
     pub ldac_flag: Option<u8>,
     pub length: usize,
+    #[serde(default)]
+    pub a2dp_disconnect: bool,
+    #[serde(default)]
+    pub timed_power_off: bool,
+    #[serde(default)]
+    pub power_off: bool,
+    #[serde(default)]
+    pub multipoint: bool,
+    #[serde(default)]
+    pub smart_light: bool,
+    #[serde(default)]
+    pub pairing_record: bool,
+    #[serde(default)]
+    pub power_saving: bool,
+    #[serde(default)]
+    pub channel_setting: bool,
+    #[serde(default)]
+    pub power_on_volume_memory: bool,
+    #[serde(default)]
+    pub sub_out: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedBtDevice {
+    pub name: String,
+    pub mac: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingRecord {
+    pub max_connections: u8,
+    pub connected_count: u8,
+    pub devices: Vec<PairedBtDevice>,
 }
 
 pub fn default_custom_eq_bands(model: SpeakerModel) -> Vec<EqBand> {
@@ -749,7 +803,25 @@ fn is_valid_magic(b: u8) -> bool {
     matches!(b, HEADER_MAGIC | HEADER_MAGIC_ED)
 }
 
+pub fn extract_xor_key_from_mfr_data(data: &[u8]) -> Option<u8> {
+    if data.len() >= 2 && data[data.len() - 1] == ADV_ENCRYPTION_XOR {
+        Some(PAYLOAD_XOR_KEY)
+    } else {
+        None
+    }
+}
+
 pub fn build_frame(opcode: u8, payload: &[u8], direction: u8, magic: u8) -> Result<Vec<u8>, ProtocolError> {
+    build_frame_with_xor(opcode, payload, direction, magic, None)
+}
+
+pub fn build_frame_with_xor(
+    opcode: u8,
+    payload: &[u8],
+    direction: u8,
+    magic: u8,
+    xor_key: Option<u8>,
+) -> Result<Vec<u8>, ProtocolError> {
     if !is_valid_header(direction) {
         return Err(ProtocolError::Invalid(format!(
             "Invalid frame header byte: 0x{direction:02X}"
@@ -767,13 +839,21 @@ pub fn build_frame(opcode: u8, payload: &[u8], direction: u8, magic: u8) -> Resu
     out.push(opcode);
     out.push(((len >> 8) & 0xFF) as u8);
     out.push((len & 0xFF) as u8);
-    out.extend_from_slice(payload);
+    if let Some(key) = xor_key {
+        out.extend(payload.iter().map(|b| b ^ key));
+    } else {
+        out.extend_from_slice(payload);
+    }
     let cs = compute_checksum(&out);
     out.push(cs);
     Ok(out)
 }
 
 pub fn parse_frame(raw: &[u8]) -> Result<Frame, ProtocolError> {
+    parse_frame_with_xor(raw, None)
+}
+
+pub fn parse_frame_with_xor(raw: &[u8], xor_key: Option<u8>) -> Result<Frame, ProtocolError> {
     if raw.len() < 6 {
         return Err(ProtocolError::Invalid(format!(
             "Frame too short ({} bytes)",
@@ -804,11 +884,17 @@ pub fn parse_frame(raw: &[u8]) -> Result<Frame, ProtocolError> {
             "Checksum mismatch: expected 0x{expected_cs:02X}, got 0x{actual_cs:02X}"
         )));
     }
+    let wire_payload = &raw[5..raw.len() - 1];
+    let payload = if let Some(key) = xor_key {
+        wire_payload.iter().map(|b| b ^ key).collect()
+    } else {
+        wire_payload.to_vec()
+    };
     Ok(Frame {
         direction,
         magic,
         opcode,
-        payload: raw[5..raw.len() - 1].to_vec(),
+        payload,
         raw: raw.to_vec(),
     })
 }
@@ -816,6 +902,7 @@ pub fn parse_frame(raw: &[u8]) -> Result<Frame, ProtocolError> {
 pub struct FrameReassembler {
     buf: Vec<u8>,
     allow_requests: bool,
+    xor_key: Option<u8>,
 }
 
 impl FrameReassembler {
@@ -823,7 +910,12 @@ impl FrameReassembler {
         Self {
             buf: Vec::new(),
             allow_requests,
+            xor_key: None,
         }
+    }
+
+    pub fn set_xor_key(&mut self, xor_key: Option<u8>) {
+        self.xor_key = xor_key;
     }
 
     pub fn clear(&mut self) {
@@ -877,7 +969,7 @@ impl FrameReassembler {
                 break;
             }
             let candidate = &self.buf[..total_len];
-            match parse_frame(candidate) {
+            match parse_frame_with_xor(candidate, self.xor_key) {
                 Ok(frame) => {
                     self.buf.drain(..total_len);
                     frames.push(frame);
@@ -1094,6 +1186,94 @@ pub fn cmd_cancel_timed_off() -> Vec<u8> {
 pub fn cmd_power_off_device() -> Vec<u8> {
     cmd_query(opcode::POWER_OFF_DEVICE)
 }
+pub fn cmd_query_channel() -> Vec<u8> {
+    cmd_query(opcode::QUERY_CHANNEL)
+}
+pub fn cmd_set_channel(side: &str) -> Result<Vec<u8>, ProtocolError> {
+    let code = match side.trim().to_ascii_lowercase().as_str() {
+        "right" => 0x01,
+        "left" => 0x02,
+        _ => {
+            return Err(ProtocolError::Invalid(format!(
+                "Invalid channel master side {side:?} (expected 'right' or 'left')"
+            )))
+        }
+    };
+    build_frame(
+        opcode::SET_CHANNEL,
+        &[CHANNEL_GROUP_MASTER, code],
+        HEADER_HOST_REQUEST,
+        HEADER_MAGIC,
+    )
+}
+pub fn cmd_query_power_on_volume() -> Vec<u8> {
+    cmd_query(opcode::QUERY_POWER_ON_VOLUME)
+}
+pub fn cmd_set_power_on_volume(mode: &str) -> Result<Vec<u8>, ProtocolError> {
+    let code = match mode.trim().to_ascii_lowercase().as_str() {
+        "range" => 0x00,
+        "restore" => 0x01,
+        _ => {
+            return Err(ProtocolError::Invalid(format!(
+                "Invalid power-on volume mode {mode:?} (expected 'range' or 'restore')"
+            )))
+        }
+    };
+    build_frame(
+        opcode::SET_POWER_ON_VOLUME,
+        &[POWER_ON_VOLUME_GROUP, code],
+        HEADER_HOST_REQUEST,
+        HEADER_MAGIC,
+    )
+}
+pub fn parse_mac_bytes(mac: &str) -> Result<[u8; 6], ProtocolError> {
+    let cleaned: String = mac
+        .chars()
+        .filter(|c| *c != ':' && *c != '-' && !c.is_whitespace())
+        .collect();
+    if cleaned.len() != 12 {
+        return Err(ProtocolError::Invalid(format!(
+            "Invalid MAC address {mac:?} (expected 6 hex bytes)"
+        )));
+    }
+    let mut out = [0u8; 6];
+    for i in 0..6 {
+        let byte_str = &cleaned[i * 2..i * 2 + 2];
+        out[i] = u8::from_str_radix(byte_str, 16)
+            .map_err(|_| ProtocolError::Invalid(format!("Invalid hex byte in MAC {mac:?}")))?;
+    }
+    Ok(out)
+}
+pub fn cmd_query_pairing_record() -> Vec<u8> {
+    cmd_query(opcode::QUERY_PAIRING_RECORD)
+}
+pub fn cmd_connect_paired_device(mac: &str) -> Result<Vec<u8>, ProtocolError> {
+    let bytes = parse_mac_bytes(mac)?;
+    build_frame(
+        opcode::CONNECT_PAIRED_DEVICE,
+        &bytes,
+        HEADER_HOST_REQUEST,
+        HEADER_MAGIC,
+    )
+}
+pub fn cmd_disconnect_paired_device(mac: &str) -> Result<Vec<u8>, ProtocolError> {
+    let bytes = parse_mac_bytes(mac)?;
+    build_frame(
+        opcode::DISCONNECT_PAIRED_DEVICE,
+        &bytes,
+        HEADER_HOST_REQUEST,
+        HEADER_MAGIC,
+    )
+}
+pub fn cmd_forget_paired_device(mac: &str) -> Result<Vec<u8>, ProtocolError> {
+    let bytes = parse_mac_bytes(mac)?;
+    build_frame(
+        opcode::FORGET_PAIRED_DEVICE,
+        &bytes,
+        HEADER_HOST_REQUEST,
+        HEADER_MAGIC,
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Decoders
@@ -1125,11 +1305,23 @@ pub fn decode_classic_mac(payload: &[u8]) -> String {
 }
 
 pub fn decode_capabilities(payload: &[u8]) -> Capabilities {
+    let byte = |idx: usize| -> u8 { payload.get(idx).copied().unwrap_or(0) };
+    let bit = |idx: usize, b: u8| -> bool { ((byte(idx) >> b) & 1) == 1 };
     Capabilities {
         raw_hex: to_hex_upper(payload),
         eq_profile: payload.get(13).copied(),
         ldac_flag: payload.get(18).copied(),
         length: payload.len(),
+        a2dp_disconnect: byte(6) == 1,
+        timed_power_off: byte(9) > 0,
+        power_off: byte(10) == 1,
+        multipoint: bit(20, 7),
+        smart_light: bit(21, 4),
+        pairing_record: bit(22, 6),
+        power_saving: bit(23, 0),
+        channel_setting: bit(23, 7),
+        power_on_volume_memory: bit(26, 5),
+        sub_out: bit(28, 4),
     }
 }
 
@@ -1317,6 +1509,103 @@ pub fn decode_a2dp_state(payload: &[u8]) -> Result<(u8, String), ProtocolError> 
     Ok((code, label))
 }
 
+pub fn decode_channel(payload: &[u8]) -> Result<&'static str, ProtocolError> {
+    let code = if payload.len() >= 2 {
+        payload[1]
+    } else if let Some(&c) = payload.first() {
+        c
+    } else {
+        return Err(ProtocolError::Invalid("Empty channel setting payload".into()));
+    };
+    match code {
+        0x01 => Ok("right"),
+        0x02 => Ok("left"),
+        _ => Err(ProtocolError::Invalid(format!(
+            "Unknown channel master code: 0x{code:02X}"
+        ))),
+    }
+}
+
+pub fn decode_power_on_volume(payload: &[u8]) -> Result<&'static str, ProtocolError> {
+    let code = if payload.len() >= 2 {
+        payload[1]
+    } else if let Some(&c) = payload.first() {
+        c
+    } else {
+        return Err(ProtocolError::Invalid("Empty power-on volume payload".into()));
+    };
+    match code {
+        0x00 => Ok("range"),
+        0x01 => Ok("restore"),
+        _ => Err(ProtocolError::Invalid(format!(
+            "Unknown power-on volume mode code: 0x{code:02X}"
+        ))),
+    }
+}
+
+pub fn decode_pairing_record(payload: &[u8]) -> Result<PairingRecord, ProtocolError> {
+    if payload.len() < 2 {
+        return Err(ProtocolError::Invalid(format!(
+            "Expected >=2-byte pairing record payload, got {}",
+            to_hex_upper(payload)
+        )));
+    }
+    let max_connections = payload[0];
+    let connected_count = payload[1];
+    let mut devices = Vec::new();
+    let mut offset = 2usize;
+    while offset < payload.len() {
+        let entry_len = payload[offset] as usize;
+        offset += 1;
+        if entry_len < 6 || offset + entry_len > payload.len() {
+            return Err(ProtocolError::Invalid(format!(
+                "Malformed pairing record entry at byte {} (len={}, total={})",
+                offset - 1,
+                entry_len,
+                payload.len()
+            )));
+        }
+        let entry = &payload[offset..offset + entry_len];
+        offset += entry_len;
+        let name_bytes = &entry[..entry.len() - 6];
+        let mac_bytes = &entry[entry.len() - 6..];
+        let raw_name = String::from_utf8_lossy(name_bytes)
+            .trim_end_matches('\0')
+            .to_string();
+        let name = if raw_name.is_empty() {
+            "Bluetooth Device".to_string()
+        } else {
+            raw_name
+        };
+        let mac = mac_bytes
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        devices.push(PairedBtDevice { name, mac });
+    }
+    Ok(PairingRecord {
+        max_connections,
+        connected_count,
+        devices,
+    })
+}
+
+pub fn decode_paired_action_status(payload: &[u8]) -> Result<(u8, &'static str), ProtocolError> {
+    let &code = payload
+        .first()
+        .ok_or_else(|| ProtocolError::Invalid("Empty paired device action status payload".into()))?;
+    let label = match code {
+        0x00 => "failed",
+        0x01 => "connected",
+        0x02 => "in_progress",
+        0x03 => "disable_hd_codec",
+        0x04 => "enable_multipoint",
+        _ => "unknown",
+    };
+    Ok((code, label))
+}
+
 pub fn decode_audio_decoding(payload: &[u8]) -> Result<(u8, String), ProtocolError> {
     let &code = payload
         .first()
@@ -1327,6 +1616,103 @@ pub fn decode_audio_decoding(payload: &[u8]) -> Result<(u8, String), ProtocolErr
         0x05 => "Wired Hi-Res (USB 96 kHz / AUX)".to_string(),
         0x09 => "Hi-Res 192 kHz".to_string(),
         _ => format!("Code 0x{code:02X}"),
+    };
+    Ok((code, label))
+}
+
+pub fn decode_channel(payload: &[u8]) -> Result<&'static str, ProtocolError> {
+    let code = if payload.len() >= 2 {
+        payload[1]
+    } else if let Some(&c) = payload.first() {
+        c
+    } else {
+        return Err(ProtocolError::Invalid("Empty channel setting payload".into()));
+    };
+    match code {
+        0x01 => Ok("right"),
+        0x02 => Ok("left"),
+        _ => Err(ProtocolError::Invalid(format!(
+            "Unknown channel master code: 0x{code:02X}"
+        ))),
+    }
+}
+
+pub fn decode_power_on_volume(payload: &[u8]) -> Result<&'static str, ProtocolError> {
+    let code = if payload.len() >= 2 {
+        payload[1]
+    } else if let Some(&c) = payload.first() {
+        c
+    } else {
+        return Err(ProtocolError::Invalid("Empty power-on volume payload".into()));
+    };
+    match code {
+        0x00 => Ok("range"),
+        0x01 => Ok("restore"),
+        _ => Err(ProtocolError::Invalid(format!(
+            "Unknown power-on volume mode code: 0x{code:02X}"
+        ))),
+    }
+}
+
+pub fn decode_pairing_record(payload: &[u8]) -> Result<PairingRecord, ProtocolError> {
+    if payload.len() < 2 {
+        return Err(ProtocolError::Invalid(format!(
+            "Expected >=2-byte pairing record payload, got {}",
+            to_hex_upper(payload)
+        )));
+    }
+    let max_connections = payload[0];
+    let connected_count = payload[1];
+    let mut devices = Vec::new();
+    let mut offset = 2usize;
+    while offset < payload.len() {
+        let entry_len = payload[offset] as usize;
+        offset += 1;
+        if entry_len < 6 || offset + entry_len > payload.len() {
+            return Err(ProtocolError::Invalid(format!(
+                "Malformed pairing record entry at byte {} (len={}, total={})",
+                offset - 1,
+                entry_len,
+                payload.len()
+            )));
+        }
+        let entry = &payload[offset..offset + entry_len];
+        offset += entry_len;
+        let name_bytes = &entry[..entry.len() - 6];
+        let mac_bytes = &entry[entry.len() - 6..];
+        let raw_name = String::from_utf8_lossy(name_bytes)
+            .trim_end_matches('\0')
+            .to_string();
+        let name = if raw_name.is_empty() {
+            "Bluetooth Device".to_string()
+        } else {
+            raw_name
+        };
+        let mac = mac_bytes
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        devices.push(PairedBtDevice { name, mac });
+    }
+    Ok(PairingRecord {
+        max_connections,
+        connected_count,
+        devices,
+    })
+}
+
+pub fn decode_paired_action_status(payload: &[u8]) -> Result<(u8, &'static str), ProtocolError> {
+    let &code = payload
+        .first()
+        .ok_or_else(|| ProtocolError::Invalid("Empty paired device action status payload".into()))?;
+    let label = match code {
+        0x00 => "failed",
+        0x01 => "connected",
+        0x02 => "in_progress",
+        0x03 => "disable_hd_codec",
+        0x04 => "enable_multipoint",
+        _ => "unknown",
     };
     Ok((code, label))
 }

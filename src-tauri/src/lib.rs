@@ -640,6 +640,71 @@ async fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command(rename_all = "snake_case")]
+async fn set_channel_master(
+    ctx: State<'_, Arc<AppContext>>,
+    side: String,
+) -> Result<BleResponse, String> {
+    let ble_state = ctx.ble.set_channel_master(&side).await?;
+    Ok(BleResponse { ble_state })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_power_on_volume(
+    ctx: State<'_, Arc<AppContext>>,
+    mode: String,
+) -> Result<BleResponse, String> {
+    let ble_state = ctx.ble.set_power_on_volume(&mode).await?;
+    Ok(BleResponse { ble_state })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn refresh_paired_devices(
+    ctx: State<'_, Arc<AppContext>>,
+) -> Result<BleResponse, String> {
+    let ble_state = ctx.ble.refresh_paired_devices().await?;
+    Ok(BleResponse { ble_state })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn connect_paired_device(
+    ctx: State<'_, Arc<AppContext>>,
+    mac: String,
+) -> Result<BleResponse, String> {
+    let ble_state = ctx.ble.connect_paired_device(&mac).await?;
+    Ok(BleResponse { ble_state })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn disconnect_paired_device(
+    ctx: State<'_, Arc<AppContext>>,
+    mac: String,
+) -> Result<BleResponse, String> {
+    let ble_state = ctx.ble.disconnect_paired_device(&mac).await?;
+    Ok(BleResponse { ble_state })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn forget_paired_device(
+    ctx: State<'_, Arc<AppContext>>,
+    mac: String,
+) -> Result<BleResponse, String> {
+    let ble_state = ctx.ble.forget_paired_device(&mac).await?;
+    Ok(BleResponse { ble_state })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn set_auto_reconnect(
+    ctx: State<'_, Arc<AppContext>>,
+    enabled: bool,
+) -> Result<SettingsResponse, String> {
+    let _ = ctx.store.set_auto_reconnect(enabled);
+    ctx.ble.set_auto_reconnect(enabled);
+    let settings = ctx.enriched_settings(None);
+    ctx.emit_event("settings", &settings);
+    Ok(SettingsResponse { settings })
+}
+
 // ---------------------------------------------------------------------------
 // Entry Point
 // ---------------------------------------------------------------------------
@@ -672,6 +737,9 @@ pub fn run() {
             ctx_setup.ble.set_event_sink(Arc::new(move |event_name, val| {
                 let _ = emit_handle.emit(event_name, val);
             }));
+            ctx_setup
+                .ble
+                .set_auto_reconnect(ctx_setup.store.get_settings().auto_reconnect);
 
             let bridge = Arc::new(VolumeHotkeyBridge::new(Arc::new(TauriHotkeySink {
                 ctx: Arc::clone(&ctx_setup),
@@ -806,6 +874,13 @@ pub fn run() {
             reset_dismissed_alerts,
             clear_last_device,
             open_external_url,
+            set_channel_master,
+            set_power_on_volume,
+            refresh_paired_devices,
+            connect_paired_device,
+            disconnect_paired_device,
+            forget_paired_device,
+            set_auto_reconnect,
         ]);
 
     builder

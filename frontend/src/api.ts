@@ -3,9 +3,11 @@ import type {
   AppSettings,
   AppSnapshot,
   BleState,
+  ChannelMaster,
   EqPreset,
   InputSource,
   LdacMode,
+  PowerOnVolumeMode,
   SavedEqPreset,
   ScannedDevice,
   SmartLightSensitivity,
@@ -181,4 +183,25 @@ export const api = {
 
   openExternalUrl: (url: string) =>
     callCommand<void>('open_external_url', { url }),
+
+  setChannelMaster: (side: ChannelMaster) =>
+    callCommand<{ ble_state: BleState }>('set_channel_master', { side }),
+
+  setPowerOnVolume: (mode: PowerOnVolumeMode) =>
+    callCommand<{ ble_state: BleState }>('set_power_on_volume', { mode }),
+
+  refreshPairedDevices: () =>
+    callCommand<{ ble_state: BleState }>('refresh_paired_devices'),
+
+  connectPairedDevice: (mac: string) =>
+    callCommand<{ ble_state: BleState }>('connect_paired_device', { mac }),
+
+  disconnectPairedDevice: (mac: string) =>
+    callCommand<{ ble_state: BleState }>('disconnect_paired_device', { mac }),
+
+  forgetPairedDevice: (mac: string) =>
+    callCommand<{ ble_state: BleState }>('forget_paired_device', { mac }),
+
+  setAutoReconnect: (enabled: boolean) =>
+    callCommand<{ settings: AppSettings }>('set_auto_reconnect', { enabled }),
 }

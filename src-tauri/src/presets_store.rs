@@ -109,6 +109,8 @@ struct StoredConfig {
     lock_usb_volume_on_sync: bool,
     #[serde(default = "default_true")]
     auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    auto_reconnect: bool,
     #[serde(default)]
     dismissed_alerts: Vec<String>,
     #[serde(default)]
@@ -127,6 +129,7 @@ impl Default for StoredConfig {
             hotkey_sync_enabled: false,
             lock_usb_volume_on_sync: true,
             auto_check_updates: true,
+            auto_reconnect: true,
             dismissed_alerts: Vec::new(),
             saved_eq_presets: starter_profiles(),
         }
@@ -140,6 +143,7 @@ pub struct SettingsSnapshot {
     pub hotkey_sync_enabled: bool,
     pub lock_usb_volume_on_sync: bool,
     pub auto_check_updates: bool,
+    pub auto_reconnect: bool,
     pub dismissed_alerts: Vec<String>,
     pub app_version: String,
     pub platform: String,
@@ -274,6 +278,7 @@ impl PresetsStore {
             hotkey_sync_enabled: cfg.hotkey_sync_enabled,
             lock_usb_volume_on_sync: cfg.lock_usb_volume_on_sync,
             auto_check_updates: cfg.auto_check_updates,
+            auto_reconnect: cfg.auto_reconnect,
             dismissed_alerts: cfg.dismissed_alerts.clone(),
             app_version: APP_VERSION.to_string(),
             platform: current_platform_label().to_string(),
@@ -315,6 +320,13 @@ impl PresetsStore {
     pub fn set_auto_check_updates(&self, enabled: bool) -> SettingsSnapshot {
         let mut cfg = self.data.lock().unwrap();
         cfg.auto_check_updates = enabled;
+        self.save_locked(&cfg);
+        Self::settings_from(&cfg)
+    }
+
+    pub fn set_auto_reconnect(&self, enabled: bool) -> SettingsSnapshot {
+        let mut cfg = self.data.lock().unwrap();
+        cfg.auto_reconnect = enabled;
         self.save_locked(&cfg);
         Self::settings_from(&cfg)
     }
