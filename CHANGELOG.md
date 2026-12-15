@@ -2,6 +2,10 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.12] - 2026-12-15
+- **Linux Auto-Close & Relaunch After Updates**: After installing `.deb`, `.rpm`, `.pkg.tar.zst`, or portable `.tar.gz` updates on Linux, the app now waits for `pkexec` installation to succeed, cleanly exits the old instance to release the single-instance lock, and automatically relaunches the updated version.
+- **Supported Devices & Device Support Requests**: Added a Supported Devices list (`Edifier M60`, `Edifier M90`) to the README along with a new **Device Support Request** GitHub issue template for community hardware requests and testing collaboration.
+
 ## [v2.0.0-beta.11] - 2026-12-15
 - **Dual-MAC Classic Bluetooth & BLE Fix (Linux, Windows, macOS)**:
   - Collapses Classic Bluetooth audio and BLE (`EDIFIER BLE`) entries into a single recognized speaker entry during scans even when they use separate MAC addresses, and includes paired Classic speakers when BLE isn't advertising yet.
