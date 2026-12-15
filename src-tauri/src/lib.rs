@@ -230,6 +230,7 @@ async fn connect_ble(
     let ble_state = ctx.ble.connect(&address).await?;
     ctx.store
         .set_last_device(&address, Some(&ble_state.device_name));
+    ctx.ble.set_saved_address(Some(address.clone()));
     let settings = ctx.enriched_settings(None);
     ctx.emit_event("settings", &settings);
     Ok(BleResponse { ble_state })
@@ -602,6 +603,7 @@ async fn reset_dismissed_alerts(ctx: State<'_, Arc<AppContext>>) -> Result<Setti
 #[tauri::command(rename_all = "snake_case")]
 async fn clear_last_device(ctx: State<'_, Arc<AppContext>>) -> Result<SettingsResponse, String> {
     let _ = ctx.store.clear_last_device();
+    ctx.ble.set_saved_address(None);
     let settings = ctx.enriched_settings(None);
     ctx.emit_event("settings", &settings);
     Ok(SettingsResponse { settings })
@@ -737,14 +739,19 @@ pub fn run() {
             ctx_setup.ble.set_event_sink(Arc::new(move |event_name, val| {
                 let _ = emit_handle.emit(event_name, val);
             }));
+            let startup_settings = ctx_setup.store.get_settings();
             ctx_setup
                 .ble
-                .set_auto_reconnect(ctx_setup.store.get_settings().auto_reconnect);
+                .set_auto_reconnect(startup_settings.auto_reconnect);
+            ctx_setup
+                .ble
+                .set_saved_address(startup_settings.last_device_address);
+            tauri::async_runtime::spawn(Arc::clone(&ctx_setup.ble).run_presence_watcher());
 
             let bridge = Arc::new(VolumeHotkeyBridge::new(Arc::new(TauriHotkeySink {
                 ctx: Arc::clone(&ctx_setup),
             })));
-            if ctx_setup.store.get_settings().hotkey_sync_enabled {
+            if startup_settings.hotkey_sync_enabled {
                 bridge.start();
             }
             *ctx_setup.hotkeys.lock().unwrap() = Some(bridge);

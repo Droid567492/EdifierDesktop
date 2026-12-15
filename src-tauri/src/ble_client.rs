@@ -311,6 +311,8 @@ pub struct BleController {
     auto_reconnect_enabled: AtomicBool,
     user_disconnected: AtomicBool,
     reconnect_address: Mutex<Option<String>>,
+    saved_address: Mutex<Option<String>>,
+    suppress_auto_connect_until_bt_drop: AtomicBool,
 }
 
 impl BleController {
@@ -332,7 +334,16 @@ impl BleController {
             auto_reconnect_enabled: AtomicBool::new(true),
             user_disconnected: AtomicBool::new(false),
             reconnect_address: Mutex::new(None),
+            saved_address: Mutex::new(None),
+            suppress_auto_connect_until_bt_drop: AtomicBool::new(false),
         })
+    }
+
+    pub fn set_saved_address(&self, address: Option<String>) {
+        let clean = address
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        *self.saved_address.lock().unwrap() = clean;
     }
 
     pub fn set_auto_reconnect(&self, enabled: bool) {
@@ -1099,6 +1110,10 @@ function run(argv) {
         self.disconnect_inner(preserve_reconnect).await;
         *self.sim.lock().unwrap() = None;
         self.user_disconnected.store(false, Ordering::Relaxed);
+        if !preserve_reconnect {
+            self.suppress_auto_connect_until_bt_drop
+                .store(false, Ordering::Relaxed);
+        }
         *self.reconnect_address.lock().unwrap() = Some(clean_addr.clone());
         *self.last_emitted_json.lock().unwrap() = None;
         {
@@ -1360,6 +1375,8 @@ function run(argv) {
             .address
             .clone()
             .or_else(|| self.reconnect_address.lock().unwrap().clone());
+        self.suppress_auto_connect_until_bt_drop
+            .store(true, Ordering::Relaxed);
         let st = self.disconnect_inner(false).await;
         if let Some(addr) = prev_addr {
             Self::disconnect_bt_device(&addr).await;
@@ -1399,12 +1416,15 @@ function run(argv) {
                 let enabled = self_arc.auto_reconnect_enabled.load(Ordering::Relaxed);
                 let user_disc = self_arc.user_disconnected.load(Ordering::Relaxed);
                 let addr_opt = self_arc.reconnect_address.lock().unwrap().clone();
-                let (connected, demo) = {
+                let (connected, connecting, demo) = {
                     let st = self_arc.state.lock().unwrap();
-                    (st.connected, st.demo_mode)
+                    (st.connected, st.connecting, st.demo_mode)
                 };
                 if !enabled || user_disc || connected || demo {
                     break;
+                }
+                if connecting {
+                    continue;
                 }
                 let Some(addr) = addr_opt else {
                     break;
@@ -1433,6 +1453,93 @@ function run(argv) {
             }
             self_arc.tasks.lock().unwrap().reconnect = None;
         }));
+    }
+
+    pub async fn run_presence_watcher(self: Arc<Self>) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let mut prev_bt_connected = false;
+
+        loop {
+            if !self.auto_reconnect_enabled.load(Ordering::Relaxed) {
+                prev_bt_connected = false;
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                continue;
+            }
+
+            let (connected, connecting, demo) = {
+                let st = self.state.lock().unwrap();
+                (st.connected, st.connecting, st.demo_mode)
+            };
+            if connected || connecting || demo {
+                prev_bt_connected = connected;
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                continue;
+            }
+
+            let Some(addr) = self.saved_address.lock().unwrap().clone() else {
+                prev_bt_connected = false;
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                continue;
+            };
+
+            if Self::bt_device_status(&addr).await != BtDeviceStatus::Connected {
+                prev_bt_connected = false;
+                self.suppress_auto_connect_until_bt_drop
+                    .store(false, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                continue;
+            }
+
+            if self
+                .suppress_auto_connect_until_bt_drop
+                .load(Ordering::Relaxed)
+            {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                continue;
+            }
+
+            if !prev_bt_connected {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+            prev_bt_connected = true;
+
+            let still_idle = {
+                let st = self.state.lock().unwrap();
+                !(st.connected || st.connecting || st.demo_mode)
+            };
+            if !self.auto_reconnect_enabled.load(Ordering::Relaxed)
+                || self
+                    .suppress_auto_connect_until_bt_drop
+                    .load(Ordering::Relaxed)
+                || !still_idle
+            {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                continue;
+            }
+
+            self.reset_adapter_cache().await;
+            match self.connect_inner(&addr, true).await {
+                Ok(_) => {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                }
+                Err(_) => {
+                    let cleared = {
+                        let mut st = self.state.lock().unwrap();
+                        if !st.connected && !st.connecting && !st.demo_mode {
+                            st.last_error = None;
+                            st.notice = None;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if cleared {
+                        self.emit_state();
+                    }
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+            }
+        }
     }
 
     async fn handle_unexpected_disconnect(self: &Arc<Self>) {
