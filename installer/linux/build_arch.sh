@@ -16,7 +16,7 @@ npm run build
 popd >/dev/null
 
 echo "[2/4] Building native Tauri Rust release binary..."
-cargo build --release --manifest-path src-tauri/Cargo.toml
+./frontend/node_modules/.bin/tauri build --no-bundle
 BIN_PATH="src-tauri/target/release/edifier-desktop"
 if [ ! -f "$BIN_PATH" ]; then
   echo "ERROR: Expected binary at ${BIN_PATH}" >&2
