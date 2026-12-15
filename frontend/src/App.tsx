@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { AlertTriangle, Download, ExternalLink, Info, Search } from 'lucide-react'
 import { api } from './api'
 import { AlertBanner } from './components/AlertBanner'
@@ -225,6 +225,13 @@ export default function App() {
 
   const updateAvailableId = `update_available:${updateState.latest_version ?? 'new'}`
 
+  const handleOpenExternal = (e: MouseEvent<HTMLAnchorElement>, url: string) => {
+    e.preventDefault()
+    void api.openExternalUrl(url).catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    })
+  }
+
   return (
     <div className="app-shell">
       <TopBar
@@ -314,6 +321,7 @@ export default function App() {
                     href={updateState.release_url}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={(e) => handleOpenExternal(e, updateState.release_url!)}
                   >
                     <ExternalLink size={12} />
                     Release Notes
@@ -347,6 +355,7 @@ export default function App() {
                 href={updateState.repo_search_url}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(e) => handleOpenExternal(e, updateState.repo_search_url)}
               >
                 <Search size={12} />
                 Look Up Project on GitHub
@@ -649,7 +658,12 @@ export default function App() {
       <footer className="app-footer">
         <span>
           <strong className="mono">v{settings.app_version ?? '1.4.1'}</strong> •{' '}
-          <a href={updateState.repo_url} target="_blank" rel="noreferrer">
+          <a
+            href={updateState.repo_url}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => handleOpenExternal(e, updateState.repo_url)}
+          >
             GitHub Repository
           </a>
         </span>

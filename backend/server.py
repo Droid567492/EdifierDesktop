@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from typing import Any
 from urllib.parse import urlparse
+import webbrowser
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -173,6 +174,10 @@ class HotkeysRequest(BaseModel):
 
 class AutostartRequest(BaseModel):
     enabled: bool
+
+
+class OpenUrlRequest(BaseModel):
+    url: str
 
 
 class UpdateSettingRequest(BaseModel):
@@ -693,6 +698,15 @@ def create_app(
         settings = ctx.enriched_settings()
         await ctx.broadcast("settings", settings)
         return {"settings": settings}
+
+    @app.post("/api/open-url")
+    async def open_external_url_endpoint(req: OpenUrlRequest) -> dict[str, bool]:
+        clean = req.url.strip()
+        parsed = urlparse(clean)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="Only http/https URLs are allowed")
+        webbrowser.open(clean)
+        return {"ok": True}
 
     # ------------------------------------------------------------------
     # WebSocket Live Updates
