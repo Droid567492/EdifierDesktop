@@ -55,13 +55,48 @@ def parse_version(tag: str) -> tuple[int, ...]:
     return tuple(nums) if nums else (0,)
 
 
+def is_prerelease_version(tag: str) -> bool:
+    """Return True if a version or tag carries a SemVer pre-release suffix (e.g. -beta.4)."""
+    clean = tag.strip().lstrip("vV")
+    return "-" in clean
+
+
+def parse_prerelease(tag: str) -> tuple[tuple[int, int | str], ...] | None:
+    """Parse pre-release identifiers per SemVer 2.0 precedence (None for stable releases)."""
+    clean = tag.strip().lstrip("vV")
+    if "-" not in clean:
+        return None
+    suffix = clean.split("-", 1)[1]
+    parts = [p for p in re.split(r"[.\-]+", suffix) if p]
+    if not parts:
+        return ((1, suffix.lower()),)
+    parsed: list[tuple[int, int | str]] = []
+    for part in parts:
+        if part.isdigit():
+            parsed.append((0, int(part)))
+        else:
+            parsed.append((1, part.lower()))
+    return tuple(parsed)
+
+
 def is_newer_version(latest: str, current: str = APP_VERSION) -> bool:
     a = list(parse_version(latest))
     b = list(parse_version(current))
     max_len = max(len(a), len(b))
     a.extend([0] * (max_len - len(a)))
     b.extend([0] * (max_len - len(b)))
-    return tuple(a) > tuple(b)
+    if tuple(a) != tuple(b):
+        return tuple(a) > tuple(b)
+    latest_pre = parse_prerelease(latest)
+    current_pre = parse_prerelease(current)
+    if latest_pre is None and current_pre is not None:
+        return True
+    if latest_pre is not None and current_pre is None:
+        return False
+    if latest_pre is None and current_pre is None:
+        return False
+    assert latest_pre is not None and current_pre is not None
+    return latest_pre > current_pre
 
 
 def detect_install_mode() -> str:
@@ -246,7 +281,14 @@ class UpdateManager:
 
         self.state.status = "checking"
         self.state.message = None
-        api_url = f"https://api.github.com/repos/{self.owner}/{self.repo}/releases/latest"
+        if is_prerelease_version(self.current_version):
+            api_url = (
+                f"https://api.github.com/repos/{self.owner}/{self.repo}/releases?per_page=30"
+            )
+        else:
+            api_url = (
+                f"https://api.github.com/repos/{self.owner}/{self.repo}/releases/latest"
+            )
         headers = {
             "Accept": "application/vnd.github+json",
             "User-Agent": f"EdifierDesktop/{self.current_version}",
@@ -282,7 +324,31 @@ class UpdateManager:
                 )
                 return self.state.to_dict()
 
-            data = resp.json()
+            raw_data = resp.json()
+            if isinstance(raw_data, list):
+                candidates = [
+                    item
+                    for item in raw_data
+                    if isinstance(item, dict)
+                    and not item.get("draft")
+                    and str(item.get("tag_name") or "").strip()
+                ]
+                if not candidates:
+                    self.state.status = "up_to_date"
+                    self.state.message = (
+                        f"You are running the latest version ({self.current_version})."
+                    )
+                    return self.state.to_dict()
+                best = candidates[0]
+                for item in candidates[1:]:
+                    if is_newer_version(
+                        str(item.get("tag_name") or ""),
+                        str(best.get("tag_name") or ""),
+                    ):
+                        best = item
+                data = best
+            else:
+                data = raw_data
             html_url = str(data.get("html_url") or "")
             expected_prefix = f"https://github.com/{self.owner}/{self.repo}/".lower()
             if html_url and not html_url.lower().startswith(expected_prefix):

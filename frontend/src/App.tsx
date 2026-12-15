@@ -99,13 +99,13 @@ const INITIAL_SETTINGS: AppSettings = {
   auto_check_updates: true,
   auto_reconnect: true,
   dismissed_alerts: [],
-  app_version: '1.4.1',
+  app_version: '1.4.2',
   platform: 'win32',
 }
 
 const INITIAL_UPDATE: UpdateState = {
   status: 'idle',
-  current_version: '1.4.1',
+  current_version: '1.4.2',
   latest_version: null,
   release_url: null,
   release_notes: null,
@@ -705,7 +705,7 @@ export default function App() {
 
       <footer className="app-footer">
         <span>
-          <strong className="mono">v{settings.app_version ?? '1.4.1'}</strong> •{' '}
+          <strong className="mono">v{settings.app_version ?? '1.4.2'}</strong> •{' '}
           <a
             href={updateState.repo_url}
             target="_blank"

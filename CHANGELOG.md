@@ -4,6 +4,13 @@ All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 D
 
 > For native Rust + Tauri v2 (`v2.x`) prereleases (including macOS Universal support), see the [`v2-tauri`](https://github.com/Droid567492/EdifierDesktop/tree/v2-tauri) branch and [Releases](https://github.com/Droid567492/EdifierDesktop/releases).
 
+## [v1.4.2] - 2026-12-15
+- **Auto-Reconnect on Wake**: Added a toggleable setting (default On) to automatically reconnect over BLE when the speaker wakes from standby.
+- **New M90 & M60 Hardware Controls**: Added **Master Speaker L/R Swap** (`0xBB`/`0xBC`), **Power-On Volume Memory** (`0x1B`/`0x1C`), and a **Paired Bluetooth Devices** manager (`0xAD`–`0xB0`, refresh/connect/disconnect/forget) driven by the speaker's `D8` capability bitmap, plus Demo Mode support.
+- **USB-C & Protocol Improvements**: Added real Edifier M90 USB-C PID (`2D99:A137`), `0xA5` payload XOR framing support, state-emission deduplication for repeated remote frames, M90 `0xCD` backend guard, and credited [`Xeriioo/edifier-ctl`](https://github.com/Xeriioo/edifier-ctl).
+- **Custom EQ Accuracy**: Re-queries `0x43` after `0x44` frequency/Q edits so M60 FW `2.4.1` `q_raw = 0x07` hardware readback displays accurately, documented M60 FW `2.4.1` EQ findings from `kralonur/edifier-speakers-ble#1`, and hid uneditable frequency inputs on M90.
+- **UI, Updater & macOS Docs**: Added a **Forget** button for the saved last device, routed external GitHub links through the system browser, fixed the non-Windows autostart label, added macOS clean-reinstall docs, and made the updater pre-release-aware.
+
 ## [v1.4.1] - 2026-12-12
 - **Local API & WebSocket Security Fix (#1)**: Reject HTTP and WebSocket requests with non-loopback `Host` headers, foreign or `null` `Origin` headers, or `Sec-Fetch-Site: cross-site` to prevent CSRF, DNS rebinding, and Cross-Site WebSocket Hijacking from other websites.
 - **Auto-Updater Hardening (#1)**: Added `SHA256SUMS.txt` verification for downloaded updates and `filter="data"` safe tar extraction on Linux portable archives.
