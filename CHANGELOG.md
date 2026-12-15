@@ -2,6 +2,12 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.7] - 2026-12-15
+- **Fix Linux Classic BT -> `EDIFIER BLE` Wake Sequence**:
+  - Skips the premature Classic-only connect/disconnect cycle when no `EDIFIER BLE` endpoint is advertised yet and keeps Classic Bluetooth connected while waking the speaker's BLE radio.
+  - Actively polls up to 8 seconds during BLE scan after `bluetoothctl connect` until BlueZ registers the `EDIFIER BLE` advertisement.
+  - Invokes `connect()` unconditionally on the woken peripheral so BlueZ opens the LE GATT bearer even when Classic BR/EDR audio already reports the device as connected.
+
 ## [v2.0.0-beta.6] - 2026-12-15
 - **Auto-Wake BLE via Classic Bluetooth on Linux**: Automatically runs `bluetoothctl connect <MAC>` and re-scans for `EDIFIER BLE` if the initial BLE GATT connection finds no services or cannot locate the speaker yet, so you no longer need to connect Bluetooth manually first.
 - **`EDIFIER BLE` Peripheral Prioritization**: Scores and prioritizes `EDIFIER BLE` / Edifier service advertisements when multiple BlueZ entries share the same MAC address.

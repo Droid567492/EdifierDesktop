@@ -707,34 +707,47 @@ impl BleController {
             match Self::find_peripheral(&adapter, &clean_addr).await {
                 Ok(p) => {
                     let props = p.properties().await.ok().flatten();
-                    let detected_xor = props
-                        .as_ref()
-                        .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
-                        .and_then(|d| extract_xor_key_from_mfr_data(d));
-                    *self.xor_key.lock().unwrap() = detected_xor;
-                    self.reassembler.lock().unwrap().set_xor_key(detected_xor);
+                    #[cfg(target_os = "linux")]
+                    let skip_initial_connect = Self::is_bt_mac(&clean_addr)
+                        && Self::ble_candidate_score(props.as_ref()) == 0;
+                    #[cfg(not(target_os = "linux"))]
+                    let skip_initial_connect = false;
 
-                    if !p.is_connected().await.unwrap_or(false) {
-                        match tokio::time::timeout(Duration::from_secs(15), p.connect()).await {
-                            Ok(Ok(())) => {
-                                let (svc, derr, seen) = Self::discover_edifier_service(&p, 4).await;
-                                found_service = svc;
-                                last_discover_err = derr;
-                                last_seen_uuids = seen;
-                                peripheral_opt = Some(p);
+                    if !skip_initial_connect {
+                        let detected_xor = props
+                            .as_ref()
+                            .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
+                            .and_then(|d| extract_xor_key_from_mfr_data(d));
+                        *self.xor_key.lock().unwrap() = detected_xor;
+                        self.reassembler.lock().unwrap().set_xor_key(detected_xor);
+
+                        if !p.is_connected().await.unwrap_or(false) {
+                            match tokio::time::timeout(Duration::from_secs(15), p.connect()).await {
+                                Ok(Ok(())) => {
+                                    let (svc, derr, seen) =
+                                        Self::discover_edifier_service(&p, 4).await;
+                                    found_service = svc;
+                                    last_discover_err = derr;
+                                    last_seen_uuids = seen;
+                                    peripheral_opt = Some(p);
+                                }
+                                Ok(Err(e)) => {
+                                    first_err =
+                                        Some(format!("Failed to connect to {clean_addr}: {e}"));
+                                }
+                                Err(_) => {
+                                    first_err =
+                                        Some(format!("Timed out connecting to {clean_addr}"));
+                                }
                             }
-                            Ok(Err(e)) => {
-                                first_err = Some(format!("Failed to connect to {clean_addr}: {e}"));
-                            }
-                            Err(_) => {
-                                first_err = Some(format!("Timed out connecting to {clean_addr}"));
-                            }
+                        } else {
+                            let (svc, derr, seen) = Self::discover_edifier_service(&p, 4).await;
+                            found_service = svc;
+                            last_discover_err = derr;
+                            last_seen_uuids = seen;
+                            peripheral_opt = Some(p);
                         }
                     } else {
-                        let (svc, derr, seen) = Self::discover_edifier_service(&p, 4).await;
-                        found_service = svc;
-                        last_discover_err = derr;
-                        last_seen_uuids = seen;
                         peripheral_opt = Some(p);
                     }
                 }
@@ -745,23 +758,37 @@ impl BleController {
 
             #[cfg(target_os = "linux")]
             if found_service.is_none() && Self::is_bt_mac(&clean_addr) {
-                if let Some(prev) = peripheral_opt.take() {
-                    let _ = prev.disconnect().await;
-                }
                 {
                     let mut st = self.state.lock().unwrap();
-                    st.notice = Some("Connecting Classic Bluetooth to wake speaker BLE...".into());
+                    st.notice = Some("Connecting Bluetooth to wake speaker BLE...".into());
                 }
                 self.emit_state();
 
                 Self::wake_classic_bt_linux(&clean_addr).await;
-                tokio::time::sleep(Duration::from_millis(800)).await;
-                if adapter.start_scan(ScanFilter::default()).await.is_ok() {
-                    tokio::time::sleep(Duration::from_millis(2500)).await;
-                    let _ = adapter.stop_scan().await;
-                }
 
-                if let Ok(p2) = Self::find_peripheral(&adapter, &clean_addr).await {
+                let _ = adapter.start_scan(ScanFilter::default()).await;
+                let mut best_after_wake: Option<(Peripheral, u32)> = None;
+                let wake_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+                while tokio::time::Instant::now() < wake_deadline {
+                    if let Ok(list) = adapter.peripherals().await {
+                        for p in list {
+                            let props = p.properties().await.ok().flatten();
+                            if Self::matches_address(&clean_addr, &p, props.as_ref()) {
+                                let score = Self::ble_candidate_score(props.as_ref());
+                                if best_after_wake.as_ref().is_none_or(|(_, s)| score > *s) {
+                                    best_after_wake = Some((p, score));
+                                }
+                            }
+                        }
+                    }
+                    if best_after_wake.as_ref().is_some_and(|(_, s)| *s > 0) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                let _ = adapter.stop_scan().await;
+
+                if let Some((p2, _)) = best_after_wake {
                     let props = p2.properties().await.ok().flatten();
                     let detected_xor = props
                         .as_ref()
@@ -770,13 +797,10 @@ impl BleController {
                     *self.xor_key.lock().unwrap() = detected_xor;
                     self.reassembler.lock().unwrap().set_xor_key(detected_xor);
 
-                    if !p2.is_connected().await.unwrap_or(false) {
-                        tokio::time::timeout(Duration::from_secs(15), p2.connect())
-                            .await
-                            .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
-                            .map_err(|e| format!("Failed to connect to {clean_addr}: {e}"))?;
-                    }
-                    let (svc, derr, seen) = Self::discover_edifier_service(&p2, 6).await;
+                    // Classic BR/EDR audio can make BlueZ report is_connected() == true
+                    // before the LE GATT bearer is open, so always invoke connect().
+                    let _ = tokio::time::timeout(Duration::from_secs(12), p2.connect()).await;
+                    let (svc, derr, seen) = Self::discover_edifier_service(&p2, 8).await;
                     found_service = svc;
                     last_discover_err = derr;
                     last_seen_uuids = seen;
@@ -793,7 +817,12 @@ impl BleController {
             };
 
             let Some((service, detected_model)) = found_service else {
+                #[cfg(not(target_os = "linux"))]
                 let _ = peripheral.disconnect().await;
+                #[cfg(target_os = "linux")]
+                if !Self::is_bt_mac(&clean_addr) {
+                    let _ = peripheral.disconnect().await;
+                }
                 if let Some(err) = first_err {
                     return Err(err);
                 }
