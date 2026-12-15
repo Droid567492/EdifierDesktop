@@ -1,4 +1,4 @@
-pub const APP_VERSION: &str = "2.0.0-beta.4";
+pub const APP_VERSION: &str = "2.0.0-beta.5";
 pub const GITHUB_OWNER: &str = "Droid567492";
 pub const GITHUB_REPO: &str = "EdifierDesktop";
 pub const PROJECT_NAME: &str = "Edifier Desktop";

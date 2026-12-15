@@ -408,7 +408,7 @@ impl BleController {
         let m60_svc = m60_service_uuid();
         let m90_svc = m90_service_uuid();
 
-        let mut results = Vec::new();
+        let mut results: Vec<(ScannedDevice, bool)> = Vec::new();
         for p in peripherals {
             let props = p.properties().await.ok().flatten();
             let address = Self::peripheral_address_str(&p, props.as_ref());
@@ -424,11 +424,20 @@ impl BleController {
                 .map(|pr| pr.services.clone())
                 .unwrap_or_default();
             let uuid_strs: Vec<String> = uuids.iter().map(|u| u.to_string().to_ascii_lowercase()).collect();
+            let has_edifier_mfr = props
+                .as_ref()
+                .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
+                .is_some();
 
             let low_name = name.to_ascii_lowercase();
             let is_m90 = low_name.contains("m90") || uuids.contains(&m90_adv) || uuids.contains(&m90_svc);
             let is_m60 = low_name.contains("m60") || uuids.contains(&m60_adv) || uuids.contains(&m60_svc);
-            let is_edifier = low_name.contains("edifier") || is_m60 || is_m90;
+            let has_ble_service = uuids.contains(&m60_adv)
+                || uuids.contains(&m90_adv)
+                || uuids.contains(&m60_svc)
+                || uuids.contains(&m90_svc)
+                || has_edifier_mfr;
+            let is_edifier = low_name.contains("edifier") || is_m60 || is_m90 || has_edifier_mfr;
 
             if !show_all && !is_edifier {
                 continue;
@@ -447,26 +456,33 @@ impl BleController {
                 "EDIFIER M90 (BLE)".into()
             } else if is_m60 {
                 "EDIFIER M60 (BLE)".into()
+            } else if has_edifier_mfr {
+                "EDIFIER Speaker (BLE)".into()
             } else {
                 "(Unnamed BLE device)".into()
             };
 
-            results.push(ScannedDevice {
-                address,
-                name: display_name,
-                rssi,
-                service_uuids: uuid_strs,
-                is_edifier,
-                model,
-            });
+            results.push((
+                ScannedDevice {
+                    address,
+                    name: display_name,
+                    rssi,
+                    service_uuids: uuid_strs,
+                    is_edifier,
+                    model,
+                },
+                has_ble_service,
+            ));
         }
 
-        results.sort_by(|a, b| {
+        results.sort_by(|(a, a_ble), (b, b_ble)| {
             b.is_edifier
                 .cmp(&a.is_edifier)
+                .then_with(|| b_ble.cmp(a_ble))
+                .then_with(|| b.rssi.is_some().cmp(&a.rssi.is_some()))
                 .then_with(|| b.rssi.unwrap_or(-999).cmp(&a.rssi.unwrap_or(-999)))
         });
-        Ok(results)
+        Ok(results.into_iter().map(|(dev, _)| dev).collect())
     }
 
     pub async fn set_demo_mode(self: &Arc<Self>, enabled: bool, model: &str) -> Result<SpeakerState, String> {
@@ -597,29 +613,61 @@ impl BleController {
                 .and_then(|d| extract_xor_key_from_mfr_data(d));
             *self.xor_key.lock().unwrap() = detected_xor;
             self.reassembler.lock().unwrap().set_xor_key(detected_xor);
-            tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
-                .await
-                .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
-                .map_err(|e| format!("Failed to connect to {clean_addr}: {e}"))?;
-
-            if let Err(e) = peripheral.discover_services().await {
-                let _ = peripheral.disconnect().await;
-                return Err(format!("Failed to discover GATT services: {e}"));
+            if !peripheral.is_connected().await.unwrap_or(false) {
+                tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
+                    .await
+                    .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
+                    .map_err(|e| format!("Failed to connect to {clean_addr}: {e}"))?;
             }
 
-            let services = peripheral.services();
             let m90_svc = m90_service_uuid();
             let m60_svc = m60_service_uuid();
-            let (service, detected_model) = if let Some(s) = services.iter().find(|s| s.uuid == m90_svc) {
-                (s.clone(), SpeakerModel::M90)
-            } else if let Some(s) = services.iter().find(|s| s.uuid == m60_svc) {
-                (s.clone(), SpeakerModel::M60)
-            } else {
+            let mut found_service = None;
+            let mut last_discover_err: Option<String> = None;
+            let mut last_seen_uuids: Vec<String> = Vec::new();
+
+            // BlueZ on Linux often takes ~1-3s after connect() to resolve GATT services.
+            for attempt in 0..6 {
+                match peripheral.discover_services().await {
+                    Ok(()) => {
+                        let services = peripheral.services();
+                        last_seen_uuids = services
+                            .iter()
+                            .map(|s| s.uuid.to_string().to_ascii_lowercase())
+                            .collect();
+                        if let Some(s) = services.iter().find(|s| s.uuid == m90_svc) {
+                            found_service = Some((s.clone(), SpeakerModel::M90));
+                            break;
+                        }
+                        if let Some(s) = services.iter().find(|s| s.uuid == m60_svc) {
+                            found_service = Some((s.clone(), SpeakerModel::M60));
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        last_discover_err = Some(e.to_string());
+                    }
+                }
+                if attempt < 5 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+
+            let Some((service, detected_model)) = found_service else {
                 let _ = peripheral.disconnect().await;
-                return Err(
-                    "Connected to device, but neither Edifier M60 (4809f601-...) nor Edifier M90 (48094503-...) GATT service was exposed. Close the EDIFIER ConneX phone app (only 1 BLE connection is allowed) or wake the speaker by playing audio."
-                        .into(),
-                );
+                if let Some(err) = last_discover_err {
+                    if last_seen_uuids.is_empty() {
+                        return Err(format!("Failed to discover GATT services: {err}"));
+                    }
+                }
+                let seen_desc = if last_seen_uuids.is_empty() {
+                    "0 GATT services".to_string()
+                } else {
+                    format!("services: {}", last_seen_uuids.join(", "))
+                };
+                return Err(format!(
+                    "Connected to device ({seen_desc}), but neither Edifier M60 (4809f601-...) nor Edifier M90 (48094503-...) GATT service was exposed. Ensure you selected the BLE device (not a Classic-only audio entry), close the EDIFIER ConneX phone app (only 1 BLE connection is allowed), or wake the speaker by playing audio."
+                ));
             };
 
             let n_uuid = notify_char_uuid();

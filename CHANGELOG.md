@@ -2,6 +2,11 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.5] - 2026-12-15
+- **Linux BlueZ GATT Service Discovery Retry**: Retries GATT service resolution up to 6 attempts (~3 s) after connecting so BlueZ has time to expose Edifier M60 (`4809f601-...`) / M90 (`48094503-...`) services cleanly, and prints discovered service UUIDs if missing.
+- **Linux BLE Scan Prioritization**: Recognizes Edifier's `0x07E0` BLE manufacturer data during scans and prioritizes live BLE service advertisements over cached Classic Bluetooth audio entries.
+- **Arch Linux Bundle Fix**: Ensures `build_arch.sh` builds with Tauri's `custom-protocol` feature so the native Arch package loads embedded UI assets instead of `localhost:5173`.
+
 ## [v2.0.0-beta.4] - 2026-12-15
 - **Pre-Release-Aware Auto-Updater**: Pre-release builds now check both newer pre-releases and higher stable releases using SemVer 2.0 precedence.
 - **Auto-Reconnect on Wake**: Added a toggleable setting (default On) to automatically reconnect over BLE when the speaker wakes from standby, plus automatic CoreBluetooth/`btleplug` adapter cache recovery on scan or state errors.
