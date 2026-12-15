@@ -2,6 +2,10 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.10] - 2026-12-15
+- **Auto-Connect on Speaker Power-On**: Automatically detects across Windows, macOS, and Linux when your saved speaker powers on and connects to the PC over Bluetooth, then connects the app's BLE control link without requiring a manual click (respects **Disconnect** until Bluetooth drops and reconnects).
+- **Single-Entry Device Scan**: Merges duplicate `EDIFIER BLE` entries into the recognized speaker item (`EDIFIER M60` / `EDIFIER M90`) during BLE scans.
+
 ## [v2.0.0-beta.9] - 2026-12-15
 - **Cross-Platform Bluetooth-First Connect & Full Disconnect (Windows, macOS, Linux)**:
   - Before opening BLE on manual **Connect**, checks whether the paired speaker is currently disconnected and automatically connects the system Bluetooth audio link first across **Windows** (Win32 `BluetoothSetServiceState` A2DP Audio Sink + AVRCP), **macOS** (`IOBluetoothDevice.openConnection`), and **Linux** (`bluetoothctl connect`), waiting briefly for the speaker's BLE radio to wake and resetting the BLE adapter cache.
