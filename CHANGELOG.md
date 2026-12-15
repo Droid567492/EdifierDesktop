@@ -2,6 +2,14 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.4] - 2026-12-15
+- **Pre-Release-Aware Auto-Updater**: Pre-release builds now check both newer pre-releases and higher stable releases using SemVer 2.0 precedence.
+- **Auto-Reconnect on Wake**: Added a toggleable setting (default On) to automatically reconnect over BLE when the speaker wakes from standby, plus automatic CoreBluetooth/`btleplug` adapter cache recovery on scan or state errors.
+- **New M90 & M60 Hardware Controls**: Added **Master Speaker L/R Swap** (`0xBB`/`0xBC`), **Power-On Volume Memory** (`0x1B`/`0x1C`), and a **Paired Bluetooth Devices** manager (`0xAD`–`0xB0`, refresh/connect/disconnect/forget) driven by the speaker's `D8` capability bitmap, plus Demo Mode support.
+- **USB-C & Protocol Improvements**: Added real Edifier M90 USB-C PID (`2D99:A137`), `0xA5` payload XOR framing support, state-emission deduplication for repeated remote frames, M90 `0xCD` backend guard, and credited [`Xeriioo/edifier-ctl`](https://github.com/Xeriioo/edifier-ctl).
+- **Custom EQ Accuracy**: Re-queries `0x43` after `0x44` frequency/Q edits so M60 FW `2.4.1` `q_raw = 0x07` hardware readback displays accurately, documented M60 FW `2.4.1` EQ findings from `kralonur/edifier-speakers-ble#1`, and hid uneditable frequency inputs on M90.
+- **UI, Browser Links & macOS Reset**: Added a **Forget** button for the saved last device, fixed external GitHub links (`Release Notes`, `Look Up Project on GitHub`, footer `GitHub Repository`) to launch the OS default browser, fixed the macOS autostart label, and updated macOS clean-reinstall docs & Homebrew `zap` paths.
+
 ## [v2.0.0-beta.3] - 2026-12-12
 - **macOS BLE Discovery Fix (#2)**: Upgraded `btleplug` to `0.13`, reused the CoreBluetooth adapter across scans and connections, waited for `CentralState::PoweredOn` before scanning, normalized CoreBluetooth `PeripheralId` matching, and labeled unnamed M60/M90 service advertisements.
 - **Updater Integrity & Archive Hardening (#1)**: Added `SHA256SUMS.txt` verification for downloaded updates and hardened Linux portable `.tar.gz` extraction against path traversal and unsafe symlinks.

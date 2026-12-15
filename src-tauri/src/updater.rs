@@ -165,13 +165,52 @@ pub fn parse_version(tag: &str) -> Vec<u32> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PrePart {
+    Num(u32),
+    Str(String),
+}
+
+pub fn is_prerelease_version(tag: &str) -> bool {
+    let clean = tag.trim().trim_start_matches(['v', 'V']);
+    clean.contains('-')
+}
+
+fn parse_prerelease(tag: &str) -> Option<Vec<PrePart>> {
+    let clean = tag.trim().trim_start_matches(['v', 'V']);
+    let (_, suffix) = clean.split_once('-')?;
+    let mut parts = Vec::new();
+    for raw in suffix.split(['.', '-']) {
+        if raw.is_empty() {
+            continue;
+        }
+        if let Ok(n) = raw.parse::<u32>() {
+            parts.push(PrePart::Num(n));
+        } else {
+            parts.push(PrePart::Str(raw.to_ascii_lowercase()));
+        }
+    }
+    if parts.is_empty() {
+        parts.push(PrePart::Str(suffix.to_ascii_lowercase()));
+    }
+    Some(parts)
+}
+
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
     let mut a = parse_version(latest);
     let mut b = parse_version(current);
     let max_len = a.len().max(b.len());
     a.resize(max_len, 0);
     b.resize(max_len, 0);
-    a > b
+    if a != b {
+        return a > b;
+    }
+    match (parse_prerelease(latest), parse_prerelease(current)) {
+        (None, Some(_)) => true,
+        (Some(_), None) => false,
+        (None, None) => false,
+        (Some(lp), Some(cp)) => lp > cp,
+    }
 }
 
 pub fn detect_linux_package_mode(app_dir: &Path) -> String {
@@ -398,10 +437,17 @@ impl UpdateManager {
     }
 
     pub async fn check_for_updates(&self) -> UpdateState {
-        let api_url = format!(
-            "https://api.github.com/repos/{}/{}/releases/latest",
-            self.owner, self.repo
-        );
+        let api_url = if is_prerelease_version(&self.current_version) {
+            format!(
+                "https://api.github.com/repos/{}/{}/releases?per_page=30",
+                self.owner, self.repo
+            )
+        } else {
+            format!(
+                "https://api.github.com/repos/{}/{}/releases/latest",
+                self.owner, self.repo
+            )
+        };
         self.check_against_url(&api_url, false).await
     }
 
@@ -488,7 +534,42 @@ impl UpdateManager {
             return st.clone();
         };
 
-        let html_url = json["html_url"].as_str().unwrap_or("").to_string();
+        let release: serde_json::Value = if let Some(items) = json.as_array() {
+            let mut best: Option<&serde_json::Value> = None;
+            for item in items {
+                if item["draft"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                let tag_str = item["tag_name"].as_str().unwrap_or("").trim();
+                if tag_str.is_empty() {
+                    continue;
+                }
+                match best {
+                    None => best = Some(item),
+                    Some(prev) => {
+                        let prev_tag = prev["tag_name"].as_str().unwrap_or("").trim();
+                        if is_newer_version(tag_str, prev_tag) {
+                            best = Some(item);
+                        }
+                    }
+                }
+            }
+            let Some(chosen_rel) = best else {
+                let mut st = self.state.lock().unwrap();
+                st.checked_at = Some(checked_at);
+                st.status = "up_to_date".into();
+                st.message = Some(format!(
+                    "You are running the latest version ({}).",
+                    self.current_version
+                ));
+                return st.clone();
+            };
+            chosen_rel.clone()
+        } else {
+            json
+        };
+
+        let html_url = release["html_url"].as_str().unwrap_or("").to_string();
         let expected_prefix = format!(
             "https://github.com/{}/{}/",
             self.owner, self.repo
@@ -503,14 +584,15 @@ impl UpdateManager {
             return st.clone();
         }
 
-        let tag = json["tag_name"].as_str().unwrap_or("").trim().to_string();
+        let tag = release["tag_name"].as_str().unwrap_or("").trim().to_string();
         let latest = tag.trim_start_matches(['v', 'V']).to_string();
-        let notes = json["body"]
+        let notes = release["body"]
             .as_str()
             .map(|s| s.chars().take(1500).collect::<String>())
             .filter(|s| !s.is_empty());
 
-        let assets: Vec<ReleaseAsset> = serde_json::from_value(json["assets"].clone()).unwrap_or_default();
+        let assets: Vec<ReleaseAsset> =
+            serde_json::from_value(release["assets"].clone()).unwrap_or_default();
         let mode = self.state.lock().unwrap().install_mode.clone();
         let plat = if cfg!(target_os = "windows") {
             "win32"
@@ -795,6 +877,15 @@ mod tests {
         assert!(is_newer_version("v2.0.0", "1.3.2"));
         assert!(!is_newer_version("v2.0.0", "2.0.0"));
         assert!(!is_newer_version("v1.9.9", "2.0.0"));
+        assert!(is_prerelease_version("2.0.0-beta.4"));
+        assert!(!is_prerelease_version("1.4.2"));
+        assert!(is_newer_version("v2.0.0-beta.4", "2.0.0-beta.3"));
+        assert!(is_newer_version("v2.0.0-beta.10", "2.0.0-beta.2"));
+        assert!(is_newer_version("v2.0.0-rc.1", "2.0.0-beta.9"));
+        assert!(is_newer_version("v2.0.0", "2.0.0-beta.4"));
+        assert!(!is_newer_version("v2.0.0-beta.4", "2.0.0"));
+        assert!(!is_newer_version("v2.0.0-beta.4", "2.0.0-beta.4"));
+        assert!(is_newer_version("v2.1.0", "2.0.0-beta.4"));
     }
 
     #[test]
