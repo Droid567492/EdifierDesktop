@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 EDIFIER_USB_VID = "2D99"
 EDIFIER_M60_USB_PID = "A094"
+EDIFIER_M90_USB_PID = "A137"
 
 PKEY_ENUMERATOR = "{A45C254E-DF1C-4EFD-8020-67D146A850E0} 24"
 PKEY_DEV_INSTANCE = "{B3F8FA53-0004-438E-9003-51A46E139BFC} 2"
@@ -89,6 +90,7 @@ def is_m60_usb_audio_device(dev: Any) -> bool:
 
     if "vid_2d99" in hw_blob and (
         "pid_a094" in hw_blob
+        or "pid_a137" in hw_blob
         or "m90" in friendly.lower()
         or "m60" in friendly.lower()
         or "edifier" in friendly.lower()
@@ -119,6 +121,7 @@ def filter_m60_usb_pnp_items(
         low_fname = fname.lower()
         if (
             f"PID_{EDIFIER_M60_USB_PID}" not in iid_upper
+            and f"PID_{EDIFIER_M90_USB_PID}" not in iid_upper
             and "edifier" not in low_fname
             and "m90" not in low_fname
             and "m60" not in low_fname
@@ -262,6 +265,7 @@ def parse_linux_pactl_sinks(output: str) -> str | None:
             ("edifier" in low and ("m60" in low or "m90" in low))
             or "2d99" in low
             or "bestechnic" in low
+            or "jieli" in low
         ):
             return sink_name
     return None
@@ -307,7 +311,7 @@ def _probe_usb_sysfs_linux() -> tuple[bool, str | None, list[dict[str, str]]]:
                 )
                 low_prod = prod.lower()
                 if (
-                    pid != EDIFIER_M60_USB_PID
+                    pid not in (EDIFIER_M60_USB_PID, EDIFIER_M90_USB_PID)
                     and "edifier" not in low_prod
                     and "m60" not in low_prod
                     and "m90" not in low_prod

@@ -60,6 +60,11 @@ M90_MAX_VOLUME = 50
 M60_INPUT_GROUP = 0x0F
 M90_INPUT_GROUP = 0x1D
 MAX_DEVICE_NAME_BYTES = 35
+EDIFIER_MFR_COMPANY_ID = 0x07E0
+PAYLOAD_XOR_KEY = 0xA5
+ADV_ENCRYPTION_XOR = 0x10
+CHANNEL_GROUP_MASTER = 0x04
+POWER_ON_VOLUME_GROUP = 0x00
 
 DEFAULT_BAND_FREQS = (62, 250, 1000, 4000, 8000, 16000)
 M90_DEFAULT_BAND_FREQS = (62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
@@ -76,6 +81,8 @@ def max_volume_for_model(model: str) -> int:
 class Opcode(IntEnum):
     QUERY_SUB_OUT = 0x13  # M90, 0xED magic
     SET_SUB_OUT = 0x14  # M90, 0xED magic
+    QUERY_POWER_ON_VOLUME = 0x1B
+    SET_POWER_ON_VOLUME = 0x1C
     QUERY_CUSTOM_EQ = 0x43
     SET_CUSTOM_EQ_BAND = 0x44
     SET_CUSTOM_EQ_META = 0x47
@@ -94,8 +101,14 @@ class Opcode(IntEnum):
     SET_PROMPT_TONE = 0x87
     QUERY_CODEC_M90 = 0x91  # M90
     SET_CODEC_M90 = 0x92  # M90
+    QUERY_PAIRING_RECORD = 0xAD
+    CONNECT_PAIRED_DEVICE = 0xAE
+    DISCONNECT_PAIRED_DEVICE = 0xAF
+    FORGET_PAIRED_DEVICE = 0xB0
     QUERY_POWER_SAVE = 0xB1  # M90
     SET_POWER_SAVE = 0xB2  # M90
+    QUERY_CHANNEL = 0xBB
+    SET_CHANNEL = 0xBC
     MEDIA_PLAYBACK = 0xC2
     QUERY_A2DP_STATE = 0xC3
     SET_EQ_PRESET = 0xC4
@@ -540,17 +553,32 @@ def compute_checksum(data: bytes) -> int:
     return sum(data) & 0xFF
 
 
+def extract_xor_key_from_mfr_data(data: bytes) -> int | None:
+    if len(data) >= 2 and data[-1] == ADV_ENCRYPTION_XOR:
+        return PAYLOAD_XOR_KEY
+    return None
+
+
+def _apply_xor(data: bytes, xor_key: int | None) -> bytes:
+    if xor_key is None or not data:
+        return data
+    k = xor_key & 0xFF
+    return bytes(b ^ k for b in data)
+
+
 def build_frame(
     opcode: int,
     payload: bytes = b"",
     direction: int = HEADER_HOST_REQUEST,
     magic: int = HEADER_MAGIC,
+    xor_key: int | None = None,
 ) -> bytes:
     if direction not in VALID_ALL_HEADERS:
         raise ProtocolError(f"Invalid frame header byte: 0x{direction:02X}")
     if magic not in VALID_MAGIC_BYTES:
         raise ProtocolError(f"Invalid frame magic byte: 0x{magic:02X}")
-    length = len(payload)
+    wire_payload = _apply_xor(payload, xor_key)
+    length = len(wire_payload)
     body = bytes(
         [
             direction & 0xFF,
@@ -559,11 +587,11 @@ def build_frame(
             (length >> 8) & 0xFF,
             length & 0xFF,
         ]
-    ) + payload
+    ) + wire_payload
     return body + bytes([compute_checksum(body)])
 
 
-def parse_frame(raw: bytes) -> Frame:
+def parse_frame(raw: bytes, xor_key: int | None = None) -> Frame:
     if len(raw) < 6:
         raise ProtocolError(f"Frame too short ({len(raw)} bytes)")
     direction, magic, opcode, len_hi, len_lo = raw[:5]
@@ -584,7 +612,7 @@ def parse_frame(raw: bytes) -> Frame:
     return Frame(
         direction=direction,
         opcode=opcode,
-        payload=bytes(raw[5:-1]),
+        payload=_apply_xor(bytes(raw[5:-1]), xor_key),
         raw=bytes(raw),
         magic=magic,
     )
@@ -593,9 +621,17 @@ def parse_frame(raw: bytes) -> Frame:
 class FrameReassembler:
     """Buffers BLE notification chunks and extracts complete checksum-valid frames."""
 
-    def __init__(self, allowed_headers: Iterable[int] = VALID_REPLY_HEADERS) -> None:
+    def __init__(
+        self,
+        allowed_headers: Iterable[int] = VALID_REPLY_HEADERS,
+        xor_key: int | None = None,
+    ) -> None:
         self._buf = bytearray()
         self._allowed_headers = frozenset(allowed_headers)
+        self._xor_key = xor_key
+
+    def set_xor_key(self, xor_key: int | None) -> None:
+        self._xor_key = xor_key
 
     def feed(self, chunk: bytes) -> list[Frame]:
         if chunk:
@@ -624,7 +660,7 @@ class FrameReassembler:
                 break
             candidate = bytes(self._buf[:total_len])
             try:
-                frame = parse_frame(candidate)
+                frame = parse_frame(candidate, xor_key=self._xor_key)
             except ProtocolError:
                 # Corrupt framing or checksum: advance 1 byte and continue scanning.
                 del self._buf[0]
@@ -832,6 +868,62 @@ def cmd_power_off_device() -> bytes:
     return build_frame(Opcode.POWER_OFF_DEVICE)
 
 
+def cmd_query_channel() -> bytes:
+    return build_frame(Opcode.QUERY_CHANNEL)
+
+
+def cmd_set_channel(side: str) -> bytes:
+    norm = side.strip().lower()
+    if norm == "right":
+        code = 0x01
+    elif norm == "left":
+        code = 0x02
+    else:
+        raise ProtocolError(f"Invalid channel master side '{side}' (expected 'right' or 'left')")
+    return build_frame(Opcode.SET_CHANNEL, bytes([CHANNEL_GROUP_MASTER, code]))
+
+
+def cmd_query_power_on_volume() -> bytes:
+    return build_frame(Opcode.QUERY_POWER_ON_VOLUME)
+
+
+def cmd_set_power_on_volume(mode: str) -> bytes:
+    norm = mode.strip().lower()
+    if norm == "range":
+        code = 0x00
+    elif norm == "restore":
+        code = 0x01
+    else:
+        raise ProtocolError(f"Invalid power-on volume mode '{mode}' (expected 'range' or 'restore')")
+    return build_frame(Opcode.SET_POWER_ON_VOLUME, bytes([POWER_ON_VOLUME_GROUP, code]))
+
+
+def parse_mac_bytes(mac: str) -> bytes:
+    cleaned = mac.replace(":", "").replace("-", "").replace(" ", "").strip()
+    if len(cleaned) != 12:
+        raise ProtocolError(f"Invalid MAC address '{mac}' (expected 6 hex bytes)")
+    try:
+        return bytes.fromhex(cleaned)
+    except ValueError as exc:
+        raise ProtocolError(f"Invalid MAC address '{mac}': {exc}") from exc
+
+
+def cmd_query_pairing_record() -> bytes:
+    return build_frame(Opcode.QUERY_PAIRING_RECORD)
+
+
+def cmd_connect_paired_device(mac: str) -> bytes:
+    return build_frame(Opcode.CONNECT_PAIRED_DEVICE, parse_mac_bytes(mac))
+
+
+def cmd_disconnect_paired_device(mac: str) -> bytes:
+    return build_frame(Opcode.DISCONNECT_PAIRED_DEVICE, parse_mac_bytes(mac))
+
+
+def cmd_forget_paired_device(mac: str) -> bytes:
+    return build_frame(Opcode.FORGET_PAIRED_DEVICE, parse_mac_bytes(mac))
+
+
 # ---------------------------------------------------------------------------
 # Typed Payload Decoders
 # ---------------------------------------------------------------------------
@@ -852,11 +944,27 @@ def decode_classic_mac(payload: bytes) -> str:
 
 
 def decode_capabilities(payload: bytes) -> dict:
+    def byte(idx: int) -> int:
+        return payload[idx] if idx < len(payload) else 0
+
+    def bit(idx: int, b: int) -> bool:
+        return ((byte(idx) >> b) & 1) == 1
+
     return {
         "raw_hex": payload.hex(" ").upper(),
         "eq_profile": payload[13] if len(payload) > 13 else None,
         "ldac_flag": payload[18] if len(payload) > 18 else None,
         "length": len(payload),
+        "a2dp_disconnect": byte(6) == 1,
+        "timed_power_off": byte(9) > 0,
+        "power_off": byte(10) == 1,
+        "multipoint": bit(20, 7),
+        "smart_light": bit(21, 4),
+        "pairing_record": bit(22, 6),
+        "power_saving": bit(23, 0),
+        "channel_setting": bit(23, 7),
+        "power_on_volume_memory": bit(26, 5),
+        "sub_out": bit(28, 4),
     }
 
 
@@ -1009,6 +1117,74 @@ def decode_audio_decoding(payload: bytes) -> tuple[int, str]:
         0x09: "Hi-Res 192 kHz",
     }
     return code, labels.get(code, f"Code 0x{code:02X}")
+
+
+def decode_channel(payload: bytes) -> str:
+    if len(payload) >= 2:
+        code = payload[1]
+    elif len(payload) == 1:
+        code = payload[0]
+    else:
+        raise ProtocolError("Empty channel setting payload")
+    if code == 0x01:
+        return "right"
+    if code == 0x02:
+        return "left"
+    raise ProtocolError(f"Unknown channel master code: 0x{code:02X}")
+
+
+def decode_power_on_volume(payload: bytes) -> str:
+    if len(payload) >= 2:
+        code = payload[1]
+    elif len(payload) == 1:
+        code = payload[0]
+    else:
+        raise ProtocolError("Empty power-on volume payload")
+    if code == 0x00:
+        return "range"
+    if code == 0x01:
+        return "restore"
+    raise ProtocolError(f"Unknown power-on volume mode code: 0x{code:02X}")
+
+
+def decode_pairing_record(payload: bytes) -> dict[str, Any]:
+    if len(payload) < 2:
+        raise ProtocolError(f"Expected >=2-byte pairing record payload, got {payload.hex(' ')}")
+    max_connections = int(payload[0])
+    connected_count = int(payload[1])
+    devices: list[dict[str, str]] = []
+    offset = 2
+    while offset < len(payload):
+        entry_len = int(payload[offset])
+        offset += 1
+        if entry_len < 6 or offset + entry_len > len(payload):
+            raise ProtocolError(
+                f"Malformed pairing record entry at byte {offset - 1} (len={entry_len}, total={len(payload)})"
+            )
+        entry = payload[offset : offset + entry_len]
+        offset += entry_len
+        name = entry[:-6].decode("utf-8", errors="replace").rstrip("\x00")
+        mac = ":".join(f"{b:02X}" for b in entry[-6:])
+        devices.append({"name": name or "Bluetooth Device", "mac": mac})
+    return {
+        "max_connections": max_connections,
+        "connected_count": connected_count,
+        "devices": devices,
+    }
+
+
+def decode_paired_action_status(payload: bytes) -> tuple[int, str]:
+    if not payload:
+        raise ProtocolError("Empty paired device action status payload")
+    code = int(payload[0])
+    labels = {
+        0x00: "failed",
+        0x01: "connected",
+        0x02: "in_progress",
+        0x03: "disable_hd_codec",
+        0x04: "enable_multipoint",
+    }
+    return code, labels.get(code, f"status_0x{code:02X}")
 
 
 def describe_frame(frame: Frame) -> str:

@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable
 from bleak import BleakClient, BleakScanner
 
 from .protocol import (
+    EDIFIER_MFR_COMPANY_ID,
     HEADER_MAGIC_ED,
     M60_CONNEX_ADVERTISING_SERVICE_UUID,
     M60_GATT_SERVICE_UUID,
@@ -40,13 +41,18 @@ from .protocol import (
     SmartLightSensitivity,
     SmartLightTimer,
     SubOutLevel,
+    build_frame,
     cmd_cancel_timed_off,
+    cmd_connect_paired_device,
     cmd_disconnect_bt_audio,
+    cmd_disconnect_paired_device,
+    cmd_forget_paired_device,
     cmd_playback,
     cmd_power_off_device,
     cmd_query_a2dp_state,
     cmd_query_audio_decoding,
     cmd_query_capabilities,
+    cmd_query_channel,
     cmd_query_classic_mac,
     cmd_query_codec_m90,
     cmd_query_custom_eq,
@@ -56,12 +62,15 @@ from .protocol import (
     cmd_query_ldac,
     cmd_query_multipoint,
     cmd_query_name,
+    cmd_query_pairing_record,
+    cmd_query_power_on_volume,
     cmd_query_power_save,
     cmd_query_prompt_tone,
     cmd_query_smart_light,
     cmd_query_sub_out,
     cmd_query_timed_off,
     cmd_query_volume,
+    cmd_set_channel,
     cmd_set_codec_m90,
     cmd_set_custom_eq_band,
     cmd_set_custom_eq_meta,
@@ -70,6 +79,7 @@ from .protocol import (
     cmd_set_ldac,
     cmd_set_multipoint,
     cmd_set_name,
+    cmd_set_power_on_volume,
     cmd_set_power_save,
     cmd_set_prompt_tone,
     cmd_set_smart_light,
@@ -79,6 +89,7 @@ from .protocol import (
     decode_a2dp_state,
     decode_audio_decoding,
     decode_capabilities,
+    decode_channel,
     decode_classic_mac,
     decode_codec_m90,
     decode_custom_eq,
@@ -88,6 +99,9 @@ from .protocol import (
     decode_ldac,
     decode_multipoint,
     decode_name,
+    decode_paired_action_status,
+    decode_pairing_record,
+    decode_power_on_volume,
     decode_power_save,
     decode_prompt_tone,
     decode_smart_light,
@@ -96,6 +110,7 @@ from .protocol import (
     decode_volume,
     default_custom_eq_bands,
     describe_frame,
+    extract_xor_key_from_mfr_data,
     max_volume_for_model,
     normalize_model,
     parse_frame,
@@ -132,6 +147,11 @@ class SpeakerState:
     multipoint: bool = False
     power_save: bool = False
     timed_off_minutes: int = 0
+    channel_master: str = "right"
+    power_on_volume: str = "range"
+    paired_devices_max: int = 0
+    paired_devices_connected: int = 0
+    paired_devices: list[dict[str, str]] = field(default_factory=list)
     a2dp_state_code: int | None = None
     a2dp_state: str = "unknown"
     audio_decoding_code: int | None = None
@@ -164,6 +184,11 @@ class SpeakerState:
             "multipoint": self.multipoint,
             "power_save": self.power_save,
             "timed_off_minutes": self.timed_off_minutes,
+            "channel_master": self.channel_master,
+            "power_on_volume": self.power_on_volume,
+            "paired_devices_max": self.paired_devices_max,
+            "paired_devices_connected": self.paired_devices_connected,
+            "paired_devices": [dict(d) for d in self.paired_devices],
             "a2dp_state_code": self.a2dp_state_code,
             "a2dp_state": self.a2dp_state,
             "audio_decoding_code": self.audio_decoding_code,
@@ -192,6 +217,19 @@ class M60Controller:
         self._poll_task: asyncio.Task[None] | None = None
         self._poll_cycle: int = 0
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._xor_key: int | None = None
+        self._addr_xor_keys: dict[str, int | None] = {}
+        self._last_emitted_state: dict[str, Any] | None = None
+        self._auto_reconnect_enabled: bool = True
+        self._user_disconnected: bool = False
+        self._reconnect_address: str | None = None
+        self._reconnect_task: asyncio.Task[None] | None = None
+
+    def set_auto_reconnect(self, enabled: bool) -> None:
+        self._auto_reconnect_enabled = bool(enabled)
+        if not self._auto_reconnect_enabled and self._reconnect_task and not self._reconnect_task.done():
+            self._reconnect_task.cancel()
+            self._reconnect_task = None
 
     def add_listener(self, cb: EventCallback) -> None:
         self._listeners.add(cb)
@@ -210,7 +248,11 @@ class M60Controller:
                 logger.debug("Listener error ignored", exc_info=True)
 
     async def _emit_state(self) -> None:
-        await self._emit("ble_state", self.state.to_dict())
+        snap = self.state.to_dict()
+        if snap == self._last_emitted_state:
+            return
+        self._last_emitted_state = snap
+        await self._emit("ble_state", snap)
 
     def _record_log(self, direction: str, raw: bytes, summary: str) -> dict[str, Any]:
         entry = {
@@ -253,6 +295,10 @@ class M60Controller:
             detected_model = (
                 MODEL_M90 if is_m90 else (MODEL_M60 if is_m60 else None)
             )
+            mfr_map = adv.manufacturer_data or {}
+            mfr_bytes = mfr_map.get(EDIFIER_MFR_COMPANY_ID)
+            if mfr_bytes is not None:
+                self._addr_xor_keys[address] = extract_xor_key_from_mfr_data(bytes(mfr_bytes))
             results.append(
                 {
                     "address": address,
@@ -298,13 +344,17 @@ class M60Controller:
             await self._emit_state()
         return self.state.to_dict()
 
-    async def connect(self, address: str) -> dict[str, Any]:
+    async def connect(self, address: str, *, _from_reconnect_loop: bool = False) -> dict[str, Any]:
         clean_addr = address.strip()
         if not clean_addr:
             raise ValueError("Bluetooth address is required.")
 
-        await self.disconnect()
+        await self.disconnect(preserve_reconnect=_from_reconnect_loop)
         self._sim = None
+        self._user_disconnected = False
+        self._reconnect_address = clean_addr
+        self._xor_key = self._addr_xor_keys.get(clean_addr)
+        self._last_emitted_state = None
         self.state = SpeakerState(
             connected=False,
             connecting=True,
@@ -353,6 +403,7 @@ class M60Controller:
 
             self._client = client
             self._reassembler.clear()
+            self._reassembler.set_xor_key(self._xor_key)
             await client.start_notify(M60_NOTIFY_CHAR_UUID, self._on_ble_notify)
 
             self.state.connected = True
@@ -393,7 +444,13 @@ class M60Controller:
             await self._emit_state()
             raise
 
-    async def disconnect(self) -> dict[str, Any]:
+    async def disconnect(self, preserve_reconnect: bool = False) -> dict[str, Any]:
+        if not preserve_reconnect:
+            self._user_disconnected = True
+            self._reconnect_address = None
+            if self._reconnect_task and not self._reconnect_task.done():
+                self._reconnect_task.cancel()
+            self._reconnect_task = None
         if self._poll_task and not self._poll_task.done():
             self._poll_task.cancel()
         self._poll_task = None
@@ -415,9 +472,52 @@ class M60Controller:
                 logger.debug("Error during BLE disconnect", exc_info=True)
 
         self._sim = None
+        self._xor_key = None
+        self._reassembler.set_xor_key(None)
+        self._last_emitted_state = None
         self.state = SpeakerState()
         await self._emit_state()
         return self.state.to_dict()
+
+    async def _auto_reconnect_loop(self) -> None:
+        try:
+            while (
+                self._auto_reconnect_enabled
+                and not self._user_disconnected
+                and self._reconnect_address
+                and not self.state.connected
+                and not self.state.demo_mode
+            ):
+                await asyncio.sleep(5.0)
+                if (
+                    not self._auto_reconnect_enabled
+                    or self._user_disconnected
+                    or not self._reconnect_address
+                    or self.state.connected
+                    or self.state.demo_mode
+                ):
+                    break
+                addr = self._reconnect_address
+                try:
+                    await self.connect(addr, _from_reconnect_loop=True)
+                    break
+                except Exception:
+                    if (
+                        self._auto_reconnect_enabled
+                        and not self._user_disconnected
+                        and self._reconnect_address == addr
+                    ):
+                        self.state.connected = False
+                        self.state.connecting = False
+                        self.state.last_error = None
+                        self.state.notice = (
+                            "Speaker disconnected — waiting to auto-reconnect when it wakes..."
+                        )
+                        await self._emit_state()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self._reconnect_task = None
 
     async def _handle_unexpected_disconnect(self) -> None:
         if self._client is None and not self.state.connected:
@@ -429,6 +529,19 @@ class M60Controller:
         self._cancel_all_pending()
         self.state.connected = False
         self.state.connecting = False
+        if (
+            self._auto_reconnect_enabled
+            and not self._user_disconnected
+            and self._reconnect_address
+            and not self.state.demo_mode
+        ):
+            self.state.notice = (
+                "Speaker disconnected — waiting to auto-reconnect when it wakes..."
+            )
+            await self._emit_state()
+            if self._reconnect_task is None or self._reconnect_task.done():
+                self._reconnect_task = asyncio.create_task(self._auto_reconnect_loop())
+            return
         self.state.notice = (
             "BLE connection closed. If you switched LDAC or disconnected BT audio, "
             "reconnect once the speaker finishes restarting its link."
@@ -552,6 +665,27 @@ class M60Controller:
                 code, label = decode_audio_decoding(p)
                 self.state.audio_decoding_code = code
                 self.state.audio_decoding = label
+            elif op == Opcode.QUERY_CHANNEL and p:
+                self.state.channel_master = decode_channel(p)
+            elif op in (Opcode.QUERY_POWER_ON_VOLUME, Opcode.SET_POWER_ON_VOLUME) and p:
+                self.state.power_on_volume = decode_power_on_volume(p)
+            elif op == Opcode.QUERY_PAIRING_RECORD and len(p) >= 2:
+                rec = decode_pairing_record(p)
+                self.state.paired_devices_max = rec["max_connections"]
+                self.state.paired_devices_connected = rec["connected_count"]
+                self.state.paired_devices = rec["devices"]
+            elif op in (
+                Opcode.CONNECT_PAIRED_DEVICE,
+                Opcode.DISCONNECT_PAIRED_DEVICE,
+                Opcode.FORGET_PAIRED_DEVICE,
+            ) and p:
+                _code, label = decode_paired_action_status(p)
+                if label == "disable_hd_codec":
+                    self.state.notice = "Cannot connect paired BT device while HD codec is active."
+                elif label == "enable_multipoint":
+                    self.state.notice = "Another BT device is already connected (enable Multipoint first)."
+                elif label == "connected":
+                    self.state.notice = "Paired Bluetooth device updated."
         except Exception:
             logger.debug("Could not decode frame opcode 0x%02X", op, exc_info=True)
 
@@ -598,8 +732,19 @@ class M60Controller:
                 fut = loop.create_future()
                 self._pending[pending_key] = fut
 
+            wire_frame = (
+                build_frame(
+                    req.opcode,
+                    req.payload,
+                    req.direction,
+                    req.magic,
+                    xor_key=self._xor_key,
+                )
+                if self._xor_key is not None
+                else raw_frame
+            )
             await self._client.write_gatt_char(
-                M60_WRITE_CHAR_UUID, raw_frame, response=False
+                M60_WRITE_CHAR_UUID, wire_frame, response=False
             )
 
             if not expect_reply or fut is None:
@@ -642,6 +787,9 @@ class M60Controller:
                     cmd_query_multipoint(),
                     cmd_query_power_save(),
                     cmd_query_timed_off(),
+                    cmd_query_channel(),
+                    cmd_query_power_on_volume(),
+                    cmd_query_pairing_record(),
                 ]
             )
         else:
@@ -656,6 +804,21 @@ class M60Controller:
                 await self._send_frame(q, expect_reply=True, timeout=3.0)
             except Exception as exc:
                 logger.warning("Query failed (%s): %s", q.hex(" ").upper(), exc)
+        # Check D8 capability bitmap for optional M60/shared features not covered by model default.
+        if self.state.model != MODEL_M90 and isinstance(self.state.capabilities, dict):
+            caps = self.state.capabilities
+            extra: list[bytes] = []
+            if caps.get("channel_setting"):
+                extra.append(cmd_query_channel())
+            if caps.get("power_on_volume_memory"):
+                extra.append(cmd_query_power_on_volume())
+            if caps.get("pairing_record"):
+                extra.append(cmd_query_pairing_record())
+            for q in extra:
+                try:
+                    await self._send_frame(q, expect_reply=True, timeout=3.0)
+                except Exception:
+                    pass
         await self._emit_state()
         return self.state.to_dict()
 
@@ -984,6 +1147,10 @@ class M60Controller:
         return self.state.to_dict()
 
     async def disconnect_bt_audio(self) -> dict[str, Any]:
+        if self.state.model == MODEL_M90:
+            raise ValueError(
+                "Classic BT audio disconnect (0xCD) is not supported on Edifier M90. Use Paired Bluetooth Devices instead."
+            )
         try:
             await self._send_frame(cmd_disconnect_bt_audio(), expect_reply=False)
         except Exception:
@@ -993,6 +1160,41 @@ class M60Controller:
         self.state.notice = (
             "Sent Bluetooth audio disconnect (0xCD). Reconnect from OS Bluetooth settings when needed."
         )
+        await self._emit_state()
+        return self.state.to_dict()
+
+    async def set_channel_master(self, side: str) -> dict[str, Any]:
+        await self._send_frame(cmd_set_channel(side), expect_reply=True)
+        await self._send_frame(cmd_query_channel(), expect_reply=True)
+        await self._emit_state()
+        return self.state.to_dict()
+
+    async def set_power_on_volume(self, mode: str) -> dict[str, Any]:
+        await self._send_frame(cmd_set_power_on_volume(mode), expect_reply=True)
+        await self._send_frame(cmd_query_power_on_volume(), expect_reply=True)
+        await self._emit_state()
+        return self.state.to_dict()
+
+    async def refresh_paired_devices(self) -> dict[str, Any]:
+        await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
+        await self._emit_state()
+        return self.state.to_dict()
+
+    async def connect_paired_device(self, mac: str) -> dict[str, Any]:
+        await self._send_frame(cmd_connect_paired_device(mac), expect_reply=True)
+        await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
+        await self._emit_state()
+        return self.state.to_dict()
+
+    async def disconnect_paired_device(self, mac: str) -> dict[str, Any]:
+        await self._send_frame(cmd_disconnect_paired_device(mac), expect_reply=True)
+        await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
+        await self._emit_state()
+        return self.state.to_dict()
+
+    async def forget_paired_device(self, mac: str) -> dict[str, Any]:
+        await self._send_frame(cmd_forget_paired_device(mac), expect_reply=True)
+        await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 

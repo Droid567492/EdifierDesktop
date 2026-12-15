@@ -133,6 +133,7 @@ class PresetsStore:
             self._data.setdefault("hotkey_sync_enabled", False)
             self._data.setdefault("lock_usb_volume_on_sync", True)
             self._data.setdefault("auto_check_updates", True)
+            self._data.setdefault("auto_reconnect", True)
             if not isinstance(self._data.get("dismissed_alerts"), list):
                 self._data["dismissed_alerts"] = []
             if "saved_eq_presets" not in self._data or not isinstance(
@@ -184,6 +185,7 @@ class PresetsStore:
                 self._data.get("lock_usb_volume_on_sync", True)
             ),
             "auto_check_updates": bool(self._data.get("auto_check_updates", True)),
+            "auto_reconnect": bool(self._data.get("auto_reconnect", True)),
             "dismissed_alerts": list(self._data.get("dismissed_alerts", [])),
             "app_version": APP_VERSION,
             "platform": sys.platform,
@@ -217,6 +219,12 @@ class PresetsStore:
     def set_auto_check_updates(self, enabled: bool) -> dict:
         with self._lock:
             self._data["auto_check_updates"] = bool(enabled)
+            self._save_locked()
+            return self._settings_locked()
+
+    def set_auto_reconnect(self, enabled: bool) -> dict:
+        with self._lock:
+            self._data["auto_reconnect"] = bool(enabled)
             self._save_locked()
             return self._settings_locked()
 

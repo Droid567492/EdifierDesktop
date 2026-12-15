@@ -1,21 +1,29 @@
 import { useEffect, useState } from 'react'
 import {
+  ArrowLeftRight,
   Bell,
+  Bluetooth,
   BluetoothOff,
   Clock,
   Cpu,
   Lightbulb,
+  Link2,
   Pencil,
   Power,
+  RefreshCw,
   ShieldAlert,
   Speaker,
+  Trash2,
   Users,
+  Volume2,
   Zap,
 } from 'lucide-react'
 import type {
   AppSettings,
   BleState,
+  ChannelMaster,
   LdacMode,
+  PowerOnVolumeMode,
   SmartLightSensitivity,
   SmartLightTimer,
   SubOutLevel,
@@ -26,6 +34,12 @@ interface SettingsCardProps {
   settings: AppSettings
   onSetSmartLight: (timer: SmartLightTimer, sensitivity: SmartLightSensitivity) => void
   onSetSubOut: (level: SubOutLevel) => void
+  onSetChannelMaster: (side: ChannelMaster) => void
+  onSetPowerOnVolume: (mode: PowerOnVolumeMode) => void
+  onRefreshPairedDevices: () => void
+  onConnectPairedDevice: (mac: string) => void
+  onDisconnectPairedDevice: (mac: string) => void
+  onForgetPairedDevice: (mac: string) => void
   onSetMultipoint: (enabled: boolean) => void
   onSetPowerSave: (enabled: boolean) => void
   onSetTimedOff: (minutes: number) => void
@@ -35,6 +49,7 @@ interface SettingsCardProps {
   onRename: (name: string) => void
   onDisconnectBtAudio: () => void
   onToggleAutostart: (enabled: boolean) => void
+  onToggleAutoReconnect: (enabled: boolean) => void
   onDontShowAgain: (alertId: string) => void
 }
 
@@ -76,6 +91,12 @@ export function SettingsCard({
   settings,
   onSetSmartLight,
   onSetSubOut,
+  onSetChannelMaster,
+  onSetPowerOnVolume,
+  onRefreshPairedDevices,
+  onConnectPairedDevice,
+  onDisconnectPairedDevice,
+  onForgetPairedDevice,
   onSetMultipoint,
   onSetPowerSave,
   onSetTimedOff,
@@ -85,6 +106,7 @@ export function SettingsCard({
   onRename,
   onDisconnectBtAudio,
   onToggleAutostart,
+  onToggleAutoReconnect,
   onDontShowAgain,
 }: SettingsCardProps) {
   const [nameInput, setNameInput] = useState(ble.device_name)
@@ -92,6 +114,7 @@ export function SettingsCard({
     | { kind: 'ldac'; mode: LdacMode }
     | { kind: 'disconnect_bt' }
     | { kind: 'power_off' }
+    | { kind: 'forget_paired'; mac: string; name: string }
     | null
   >(null)
   const [dontAskAgainChecked, setDontAskAgainChecked] = useState(false)
@@ -102,8 +125,11 @@ export function SettingsCard({
 
   const disabled = !ble.connected
   const isM90 = ble.model === 'm90'
+  const showChannelMaster = isM90 || Boolean(ble.capabilities?.channel_setting)
+  const showPowerOnVolume = isM90 || Boolean(ble.capabilities?.power_on_volume_memory)
+  const showPairingRecord = isM90 || Boolean(ble.capabilities?.pairing_record)
   const dismissed = settings.dismissed_alerts ?? []
-  const isLinux = Boolean(settings.platform && settings.platform !== 'win32')
+  const isWindows = !settings.platform || settings.platform === 'win32'
   const utf8Bytes = new TextEncoder().encode(nameInput).length
   const nameValid = utf8Bytes >= 1 && utf8Bytes <= 35
 
@@ -292,24 +318,84 @@ export function SettingsCard({
                 </div>
               </div>
             </div>
-            <div className="seg-group">
-              <button
-                className={`seg-btn ${ble.prompt_tone ? 'active' : ''}`}
-                disabled={disabled}
-                onClick={() => onSetPromptTone(true)}
-              >
-                On
-              </button>
-              <button
-                className={`seg-btn ${!ble.prompt_tone ? 'active' : ''}`}
-                disabled={disabled}
-                onClick={() => onSetPromptTone(false)}
-              >
-                Off
-              </button>
+                <div className="seg-group">
+                  <button
+                    className={`seg-btn ${ble.prompt_tone ? 'active' : ''}`}
+                    disabled={disabled}
+                    onClick={() => onSetPromptTone(true)}
+                  >
+                    On
+                  </button>
+                  <button
+                    className={`seg-btn ${!ble.prompt_tone ? 'active' : ''}`}
+                    disabled={disabled}
+                    onClick={() => onSetPromptTone(false)}
+                  >
+                    Off
+                  </button>
+                </div>
+              </div>
+
+              {showChannelMaster && (
+                <div className="setting-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <ArrowLeftRight size={15} style={{ color: 'var(--text-secondary)' }} />
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>Master Speaker (L/R Swap)</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        Swap left/right speaker stereo channels
+                      </div>
+                    </div>
+                  </div>
+                  <div className="seg-group">
+                    <button
+                      className={`seg-btn ${ble.channel_master === 'right' ? 'active' : ''}`}
+                      disabled={disabled}
+                      onClick={() => onSetChannelMaster('right')}
+                    >
+                      Right Master
+                    </button>
+                    <button
+                      className={`seg-btn ${ble.channel_master === 'left' ? 'active' : ''}`}
+                      disabled={disabled}
+                      onClick={() => onSetChannelMaster('left')}
+                    >
+                      Left Master
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {showPowerOnVolume && (
+                <div className="setting-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Volume2 size={15} style={{ color: 'var(--text-secondary)' }} />
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>Power-On Volume</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        Restore last level or clamp to safe startup range
+                      </div>
+                    </div>
+                  </div>
+                  <div className="seg-group">
+                    <button
+                      className={`seg-btn ${ble.power_on_volume === 'range' ? 'active' : ''}`}
+                      disabled={disabled}
+                      onClick={() => onSetPowerOnVolume('range')}
+                    >
+                      Safe Range
+                    </button>
+                    <button
+                      className={`seg-btn ${ble.power_on_volume === 'restore' ? 'active' : ''}`}
+                      disabled={disabled}
+                      onClick={() => onSetPowerOnVolume('restore')}
+                    >
+                      Restore Last
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        </div>
 
         <div>
           <div className="setting-row">
@@ -426,7 +512,7 @@ export function SettingsCard({
               <Power size={15} style={{ color: 'var(--text-secondary)' }} />
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>
-                  {isLinux ? 'Start at Login' : 'Start with Windows'}
+                  {isWindows ? 'Start with Windows' : 'Start at Login'}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                   Launch quietly in the system tray at login
@@ -449,8 +535,119 @@ export function SettingsCard({
               </button>
             </div>
           </div>
+
+          <div className="setting-row">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Link2 size={15} style={{ color: 'var(--text-secondary)' }} />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>Auto-Reconnect on Wake</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Automatically reconnect BLE when speaker wakes from standby
+                </div>
+              </div>
+            </div>
+            <div className="seg-group">
+              <button
+                className={`seg-btn ${settings.auto_reconnect !== false ? 'active' : ''}`}
+                onClick={() => onToggleAutoReconnect(true)}
+              >
+                On
+              </button>
+              <button
+                className={`seg-btn ${settings.auto_reconnect === false ? 'active' : ''}`}
+                onClick={() => onToggleAutoReconnect(false)}
+              >
+                Off
+              </button>
+            </div>
+          </div>
         </div>
       </div>
+
+      {showPairingRecord && (
+        <div
+          style={{
+            marginTop: 12,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-subtle)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Bluetooth size={15} style={{ color: 'var(--accent-amber)' }} />
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>
+                  Paired Bluetooth Devices ({ble.paired_devices_connected}/{ble.paired_devices_max || 2} connected)
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Manage classic Bluetooth audio pairings stored on the speaker
+                </div>
+              </div>
+            </div>
+            <button className="btn" disabled={disabled} onClick={onRefreshPairedDevices}>
+              <RefreshCw size={13} />
+              Refresh
+            </button>
+          </div>
+          {ble.paired_devices.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 0' }}>
+              No paired classic Bluetooth audio devices reported.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {ble.paired_devices.map((dev) => (
+                <div
+                  key={dev.mac}
+                  className="device-row"
+                  style={{ padding: '8px 10px' }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{dev.name}</div>
+                    <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {dev.mac}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      className="btn"
+                      disabled={disabled}
+                      onClick={() => onConnectPairedDevice(dev.mac)}
+                    >
+                      Connect
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={disabled}
+                      onClick={() => onDisconnectPairedDevice(dev.mac)}
+                    >
+                      Disconnect
+                    </button>
+                    <button
+                      className="btn btn-danger"
+                      disabled={disabled}
+                      onClick={() => {
+                        setDontAskAgainChecked(false)
+                        setConfirmAction({
+                          kind: 'forget_paired',
+                          mac: dev.mac,
+                          name: dev.name,
+                        })
+                      }}
+                      title="Forget Bluetooth pairing"
+                    >
+                      <Trash2 size={13} />
+                      Forget
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {confirmAction && (
         <div className="modal-backdrop" onClick={() => setConfirmAction(null)}>
@@ -466,7 +663,9 @@ export function SettingsCard({
                   ? 'Confirm LDAC Codec Change'
                   : confirmAction.kind === 'power_off'
                     ? 'Power Off Edifier M90?'
-                    : 'Disconnect Bluetooth Audio?'}
+                    : confirmAction.kind === 'forget_paired'
+                      ? `Forget "${confirmAction.name}"?`
+                      : 'Disconnect Bluetooth Audio?'}
               </h3>
             </div>
             <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
@@ -476,25 +675,29 @@ export function SettingsCard({
                   : `Changing LDAC preference to "${confirmAction.mode}" can cause the Edifier M60 to drop both Bluetooth audio and BLE control connections while applying the setting, and may reset smart-light sensitivity. Continue?`
                 : confirmAction.kind === 'power_off'
                   ? 'Sending 0xCE immediately powers off your Edifier M90 over BLE. You will need to wake the speaker manually before reconnecting.'
-                  : 'Sending 0xCD disconnects the Bluetooth A2DP audio link (and may drop BLE as well). You may need to reconnect from system Bluetooth settings afterward.'}
+                  : confirmAction.kind === 'forget_paired'
+                    ? `Remove paired Bluetooth device ${confirmAction.name} (${confirmAction.mac}) from the speaker's pairing list?`
+                    : 'Sending 0xCD disconnects the Bluetooth A2DP audio link (and may drop BLE as well). You may need to reconnect from system Bluetooth settings afterward.'}
             </p>
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 7,
-                fontSize: 12,
-                color: 'var(--text-secondary)',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={dontAskAgainChecked}
-                onChange={(e) => setDontAskAgainChecked(e.target.checked)}
-              />
-              Don&apos;t show this alert again
-            </label>
+            {confirmAction.kind !== 'forget_paired' && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  fontSize: 12,
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={dontAskAgainChecked}
+                  onChange={(e) => setDontAskAgainChecked(e.target.checked)}
+                />
+                Don&apos;t show this alert again
+              </label>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="btn" onClick={() => setConfirmAction(null)}>
                 Cancel
@@ -502,7 +705,7 @@ export function SettingsCard({
               <button
                 className="btn btn-primary"
                 onClick={() => {
-                  if (dontAskAgainChecked) {
+                  if (dontAskAgainChecked && confirmAction.kind !== 'forget_paired') {
                     onDontShowAgain(
                       confirmAction.kind === 'ldac'
                         ? 'confirm_ldac'
@@ -515,6 +718,8 @@ export function SettingsCard({
                     onSetLdac(confirmAction.mode)
                   } else if (confirmAction.kind === 'power_off') {
                     onPowerOff()
+                  } else if (confirmAction.kind === 'forget_paired') {
+                    onForgetPairedDevice(confirmAction.mac)
                   } else {
                     onDisconnectBtAudio()
                   }

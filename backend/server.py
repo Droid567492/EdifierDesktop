@@ -180,6 +180,22 @@ class OpenUrlRequest(BaseModel):
     url: str
 
 
+class ChannelRequest(BaseModel):
+    side: str
+
+
+class PowerOnVolumeRequest(BaseModel):
+    mode: str
+
+
+class PairedMacRequest(BaseModel):
+    mac: str
+
+
+class AutoReconnectRequest(BaseModel):
+    enabled: bool
+
+
 class UpdateSettingRequest(BaseModel):
     auto_check_updates: bool
 
@@ -314,6 +330,9 @@ def create_app(
                 except Exception:
                     logger.debug("USB poll error", exc_info=True)
 
+        ctx.ble.set_auto_reconnect(
+            bool(ctx.store.get_settings().get("auto_reconnect", True))
+        )
         ctx._usb_poll_task = asyncio.create_task(poll_usb())
 
         async def startup_update_check() -> None:
@@ -707,6 +726,38 @@ def create_app(
             raise HTTPException(status_code=400, detail="Only http/https URLs are allowed")
         webbrowser.open(clean)
         return {"ok": True}
+
+    @app.post("/api/channel")
+    async def set_channel_endpoint(req: ChannelRequest) -> dict[str, Any]:
+        return {"ble_state": await ctx.ble.set_channel_master(req.side)}
+
+    @app.post("/api/power-on-volume")
+    async def set_power_on_volume_endpoint(req: PowerOnVolumeRequest) -> dict[str, Any]:
+        return {"ble_state": await ctx.ble.set_power_on_volume(req.mode)}
+
+    @app.post("/api/paired-devices/refresh")
+    async def refresh_paired_devices_endpoint() -> dict[str, Any]:
+        return {"ble_state": await ctx.ble.refresh_paired_devices()}
+
+    @app.post("/api/paired-devices/connect")
+    async def connect_paired_device_endpoint(req: PairedMacRequest) -> dict[str, Any]:
+        return {"ble_state": await ctx.ble.connect_paired_device(req.mac)}
+
+    @app.post("/api/paired-devices/disconnect")
+    async def disconnect_paired_device_endpoint(req: PairedMacRequest) -> dict[str, Any]:
+        return {"ble_state": await ctx.ble.disconnect_paired_device(req.mac)}
+
+    @app.post("/api/paired-devices/forget")
+    async def forget_paired_device_endpoint(req: PairedMacRequest) -> dict[str, Any]:
+        return {"ble_state": await ctx.ble.forget_paired_device(req.mac)}
+
+    @app.post("/api/settings/auto-reconnect")
+    async def set_auto_reconnect_endpoint(req: AutoReconnectRequest) -> dict[str, Any]:
+        ctx.store.set_auto_reconnect(req.enabled)
+        ctx.ble.set_auto_reconnect(req.enabled)
+        settings = ctx.enriched_settings()
+        await ctx.broadcast("settings", settings)
+        return {"settings": settings}
 
     # ------------------------------------------------------------------
     # WebSocket Live Updates

@@ -82,6 +82,14 @@ class SimulatedM60Device:
             self.powered_off = False
             self.a2dp_state = 0x03
             self.audio_decoding = 0x05
+            self.channel_master = "right"
+            self.power_on_volume = "range"
+            self.paired_devices_max = 2
+            self.paired_devices_connected = 1
+            self.paired_devices: list[dict[str, str]] = [
+                {"name": "Pixel 9", "mac": "66:55:44:33:22:11"},
+                {"name": "MacBook Pro", "mac": "77:66:55:44:33:22"},
+            ]
         else:
             self.name = "EDIFIER M60"
             self.firmware = bytes([2, 4, 1])
@@ -115,6 +123,11 @@ class SimulatedM60Device:
             self.powered_off = False
             self.a2dp_state = 0x03  # closed when on USB
             self.audio_decoding = 0x05  # Wired Hi-Res on USB
+            self.channel_master = "right"
+            self.power_on_volume = "range"
+            self.paired_devices_max = 0
+            self.paired_devices_connected = 0
+            self.paired_devices = []
 
     def handle_request(self, raw_request: bytes) -> list[bytes]:
         """Process one AA EC / AA ED request frame and return 0 or more reply frames."""
@@ -409,6 +422,52 @@ class SimulatedM60Device:
         if op == Opcode.DISCONNECT_BT_AUDIO:
             self.a2dp_state = 0x03
             return []
+
+        if op == Opcode.QUERY_CHANNEL:
+            code = 0x02 if self.channel_master == "left" else 0x01
+            return [build_frame(op, bytes([0x04, code]), HEADER_SPEAKER_REPLY)]
+
+        if op == Opcode.SET_CHANNEL:
+            if len(p) >= 2:
+                self.channel_master = "left" if p[1] == 0x02 else "right"
+            return [build_frame(op, bytes([0x01]), HEADER_SPEAKER_REPLY)]
+
+        if op == Opcode.QUERY_POWER_ON_VOLUME:
+            code = 0x01 if self.power_on_volume == "restore" else 0x00
+            return [build_frame(op, bytes([0x00, code]), HEADER_SPEAKER_REPLY)]
+
+        if op == Opcode.SET_POWER_ON_VOLUME:
+            if len(p) >= 2:
+                self.power_on_volume = "restore" if p[1] == 0x01 else "range"
+                return [build_frame(op, bytes([p[0], p[1]]), HEADER_SPEAKER_REPLY)]
+            return [build_frame(op, bytes([0x00, 0x00]), HEADER_SPEAKER_REPLY)]
+
+        if op == Opcode.QUERY_PAIRING_RECORD:
+            payload = bytearray([self.paired_devices_max, self.paired_devices_connected])
+            for dev in self.paired_devices:
+                name_b = dev["name"].encode("utf-8")
+                mac_b = bytes.fromhex(dev["mac"].replace(":", ""))
+                payload.append(len(name_b) + 6)
+                payload.extend(name_b)
+                payload.extend(mac_b)
+            return [build_frame(op, bytes(payload), HEADER_SPEAKER_REPLY)]
+
+        if op == Opcode.CONNECT_PAIRED_DEVICE:
+            if self.paired_devices_connected > 0 and not self.multipoint:
+                return [build_frame(op, bytes([0x04]), HEADER_SPEAKER_REPLY)]
+            self.paired_devices_connected = min(self.paired_devices_max, max(1, self.paired_devices_connected + 1))
+            return [build_frame(op, bytes([0x01]), HEADER_SPEAKER_REPLY)]
+
+        if op == Opcode.DISCONNECT_PAIRED_DEVICE:
+            self.paired_devices_connected = max(0, self.paired_devices_connected - 1)
+            return [build_frame(op, bytes([0x01]), HEADER_SPEAKER_REPLY)]
+
+        if op == Opcode.FORGET_PAIRED_DEVICE:
+            if len(p) >= 6:
+                target_mac = ":".join(f"{b:02X}" for b in p[:6])
+                self.paired_devices = [d for d in self.paired_devices if d["mac"].upper() != target_mac]
+                self.paired_devices_connected = min(self.paired_devices_connected, len(self.paired_devices))
+            return [build_frame(op, bytes([0x01]), HEADER_SPEAKER_REPLY)]
 
         return []
 

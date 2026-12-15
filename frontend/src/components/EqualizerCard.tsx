@@ -149,12 +149,14 @@ export function EqualizerCard({
             <RotateCcw size={13} />
             Flatten 0 dB
           </button>
-          <button
-            className="btn"
-            onClick={() => setShowAdvanced((s) => !s)}
-          >
-            {showAdvanced ? (isM90 ? 'Hide Freq' : 'Hide Freq/Q') : isM90 ? 'Freq (Hz)' : 'Freq / Q'}
-          </button>
+          {!isM90 && (
+            <button
+              className="btn"
+              onClick={() => setShowAdvanced((s) => !s)}
+            >
+              {showAdvanced ? 'Hide Freq/Q' : 'Freq / Q'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -247,7 +249,7 @@ export function EqualizerCard({
             <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
               {formatFreq(band.freq)}
             </span>
-            {showAdvanced && (
+            {!isM90 && showAdvanced && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%' }}>
                 <input
                   type="number"

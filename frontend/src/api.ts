@@ -1,11 +1,12 @@
-import { invoke } from '@tauri-apps/api/core'
 import type {
   AppSettings,
   AppSnapshot,
   BleState,
+  ChannelMaster,
   EqPreset,
   InputSource,
   LdacMode,
+  PowerOnVolumeMode,
   SavedEqPreset,
   ScannedDevice,
   SmartLightSensitivity,
@@ -16,41 +17,56 @@ import type {
   UsbState,
 } from './types'
 
-async function callCommand<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  try {
-    return await invoke<T>(cmd, args)
-  } catch (err) {
-    throw new Error(typeof err === 'string' ? err : err instanceof Error ? err.message : String(err))
+async function postJson<T>(url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`
+    try {
+      const err = await res.json()
+      if (err?.detail) detail = String(err.detail)
+    } catch {
+      // ignore
+    }
+    throw new Error(detail)
   }
+  return res.json() as Promise<T>
 }
 
 export const api = {
-  getState: (): Promise<AppSnapshot> => callCommand<AppSnapshot>('get_state'),
+  getState: async (): Promise<AppSnapshot> => {
+    const res = await fetch('/api/state')
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.json() as Promise<AppSnapshot>
+  },
 
   scanBle: (timeout = 6, show_all = false) =>
-    callCommand<{ devices: ScannedDevice[] }>('scan_ble', { timeout, show_all }),
+    postJson<{ devices: ScannedDevice[] }>('/api/ble/scan', { timeout, show_all }),
 
   connectBle: (address: string) =>
-    callCommand<{ ble_state: BleState }>('connect_ble', { address }),
+    postJson<{ ble_state: BleState }>('/api/ble/connect', { address }),
 
-  disconnectBle: () => callCommand<{ ble_state: BleState }>('disconnect_ble'),
+  disconnectBle: () => postJson<{ ble_state: BleState }>('/api/ble/disconnect'),
 
-  refreshBle: () => callCommand<{ ble_state: BleState }>('refresh_ble'),
+  refreshBle: () => postJson<{ ble_state: BleState }>('/api/ble/refresh'),
 
   setDemoMode: (enabled: boolean, model: SpeakerModel = 'm60') =>
-    callCommand<{ ble_state: BleState }>('set_demo_mode', { enabled, model }),
+    postJson<{ ble_state: BleState }>('/api/demo', { enabled, model }),
 
   setVolume: (level: number) =>
-    callCommand<{ ble_state: BleState }>('set_volume', { level }),
+    postJson<{ ble_state: BleState }>('/api/volume', { level }),
 
   setInput: (source: InputSource) =>
-    callCommand<{ ble_state: BleState }>('set_input', { source }),
+    postJson<{ ble_state: BleState }>('/api/input', { source }),
 
   sendPlayback: (action: 'play' | 'pause' | 'next' | 'previous') =>
-    callCommand<{ ble_state: BleState }>('send_playback', { action }),
+    postJson<{ ble_state: BleState }>('/api/playback', { action }),
 
   setEqPreset: (preset: EqPreset) =>
-    callCommand<{ ble_state: BleState }>('set_eq_preset', { preset }),
+    postJson<{ ble_state: BleState }>('/api/eq/preset', { preset }),
 
   setCustomEqBand: (
     index: number,
@@ -58,21 +74,17 @@ export const api = {
     freq?: number,
     q_raw?: number,
   ) =>
-    callCommand<{ ble_state: BleState }>('set_custom_eq_band', {
+    postJson<{ ble_state: BleState }>('/api/eq/custom/band', {
       index,
       gain_db,
-      freq: freq ?? null,
-      q_raw: q_raw ?? null,
+      freq,
+      q_raw,
     }),
 
   applyCustomEqAll: (
     bands: { index: number; gain_db: number; freq?: number; q_raw?: number }[],
     name?: string,
-  ) =>
-    callCommand<{ ble_state: BleState }>('apply_custom_eq_all', {
-      bands,
-      name: name ?? null,
-    }),
+  ) => postJson<{ ble_state: BleState }>('/api/eq/custom/all', { bands, name }),
 
   saveEqProfile: (
     name: string,
@@ -80,108 +92,127 @@ export const api = {
     freqs: number[],
     model?: SpeakerModel,
   ) =>
-    callCommand<{ preset: SavedEqPreset; presets: SavedEqPreset[] }>(
-      'save_eq_profile',
-      {
-        name,
-        gains_db,
-        freqs,
-        model: model ?? null,
-      },
-    ),
-
-  deleteEqProfile: (id: string) =>
-    callCommand<{ presets: SavedEqPreset[] }>('delete_eq_profile', { id }),
-
-  setSmartLight: (timer: SmartLightTimer, sensitivity: SmartLightSensitivity) =>
-    callCommand<{ ble_state: BleState }>('set_smart_light', {
-      timer,
-      sensitivity,
+    postJson<{ preset: SavedEqPreset; presets: SavedEqPreset[] }>('/api/eq/saved', {
+      name,
+      gains_db,
+      freqs,
+      model,
     }),
 
+  deleteEqProfile: async (id: string) => {
+    const res = await fetch(`/api/eq/saved/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+    if (!res.ok) throw new Error(`Delete failed (${res.status})`)
+    return res.json() as Promise<{ presets: SavedEqPreset[] }>
+  },
+
+  setSmartLight: (timer: SmartLightTimer, sensitivity: SmartLightSensitivity) =>
+    postJson<{ ble_state: BleState }>('/api/smart-light', { timer, sensitivity }),
+
   setSubOut: (level: SubOutLevel) =>
-    callCommand<{ ble_state: BleState }>('set_sub_out', { level }),
+    postJson<{ ble_state: BleState }>('/api/sub-out', { level }),
 
   setMultipoint: (enabled: boolean) =>
-    callCommand<{ ble_state: BleState }>('set_multipoint', { enabled }),
+    postJson<{ ble_state: BleState }>('/api/multipoint', { enabled }),
 
   setPowerSave: (enabled: boolean) =>
-    callCommand<{ ble_state: BleState }>('set_power_save', { enabled }),
+    postJson<{ ble_state: BleState }>('/api/power-save', { enabled }),
 
   setTimedOff: (minutes: number) =>
-    callCommand<{ ble_state: BleState }>('set_timed_off', { minutes }),
+    postJson<{ ble_state: BleState }>('/api/timed-off', { minutes }),
 
   powerOffDevice: () =>
-    callCommand<{ ble_state: BleState }>('power_off_device'),
+    postJson<{ ble_state: BleState }>('/api/device/power-off'),
 
   setPromptTone: (enabled: boolean) =>
-    callCommand<{ ble_state: BleState }>('set_prompt_tone', { enabled }),
+    postJson<{ ble_state: BleState }>('/api/prompt-tone', { enabled }),
 
   setLdac: (mode: LdacMode) =>
-    callCommand<{ ble_state: BleState }>('set_ldac', { mode }),
+    postJson<{ ble_state: BleState }>('/api/ldac', { mode }),
 
   renameDevice: (name: string) =>
-    callCommand<{ ble_state: BleState }>('rename_device', { name }),
+    postJson<{ ble_state: BleState }>('/api/device/name', { name }),
 
   disconnectBtAudio: () =>
-    callCommand<{ ble_state: BleState }>('disconnect_bt_audio'),
+    postJson<{ ble_state: BleState }>('/api/device/disconnect-bt'),
 
   sendRawHex: (hex: string, expect_reply = true, auto_checksum = true) =>
-    callCommand<{ sent_hex: string; reply_hex: string | null }>(
-      'send_raw_hex',
-      {
-        hex,
-        expect_reply,
-        auto_checksum,
-      },
-    ),
+    postJson<{ sent_hex: string; reply_hex: string | null }>('/api/raw', {
+      hex,
+      expect_reply,
+      auto_checksum,
+    }),
 
-  refreshUsb: (): Promise<{ usb_state: UsbState }> =>
-    callCommand<{ usb_state: UsbState }>('refresh_usb'),
+  refreshUsb: async (): Promise<{ usb_state: UsbState }> => {
+    const res = await fetch('/api/usb/status')
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.json() as Promise<{ usb_state: UsbState }>
+  },
 
   setUsbVolume: (percent: number) =>
-    callCommand<{ usb_state: UsbState }>('set_usb_volume', { percent }),
+    postJson<{ usb_state: UsbState }>('/api/usb/volume', { percent }),
 
   setUsbMute: (muted: boolean) =>
-    callCommand<{ usb_state: UsbState }>('set_usb_mute', { muted }),
+    postJson<{ usb_state: UsbState }>('/api/usb/mute', { muted }),
 
   lockUsbBitPerfect: () =>
-    callCommand<{ usb_state: UsbState }>('lock_usb_bit_perfect'),
+    postJson<{ usb_state: UsbState }>('/api/usb/bit-perfect'),
 
   setHotkeys: (enabled: boolean, lock_usb_100: boolean) =>
-    callCommand<{ settings: AppSettings }>('set_hotkeys', {
+    postJson<{ settings: AppSettings }>('/api/settings/hotkeys', {
       enabled,
       lock_usb_100,
     }),
 
   setAutostart: (enabled: boolean) =>
-    callCommand<{ settings: AppSettings }>('set_autostart_setting', {
+    postJson<{ settings: AppSettings }>('/api/settings/autostart', {
       enabled,
     }),
 
   setAutoCheckUpdates: (auto_check_updates: boolean) =>
-    callCommand<{ settings: AppSettings }>('set_update_setting', {
+    postJson<{ settings: AppSettings }>('/api/settings/updates', {
       auto_check_updates,
     }),
 
   checkForUpdates: () =>
-    callCommand<{ update_state: UpdateState }>('check_for_updates'),
+    postJson<{ update_state: UpdateState }>('/api/updates/check'),
 
   applyUpdate: () =>
-    callCommand<{ update_state: UpdateState }>('apply_update'),
+    postJson<{ update_state: UpdateState }>('/api/updates/apply'),
 
   dismissAlert: (alert_id: string) =>
-    callCommand<{ settings: AppSettings }>('dismiss_alert', { alert_id }),
+    postJson<{ settings: AppSettings }>('/api/settings/alerts/dismiss', {
+      alert_id,
+    }),
 
   resetDismissedAlerts: () =>
-    callCommand<{ settings: AppSettings }>('reset_dismissed_alerts'),
-
-  clearLastDevice: () =>
-    callCommand<{ settings: AppSettings }>('clear_last_device'),
+    postJson<{ settings: AppSettings }>('/api/settings/alerts/reset'),
 
   clearLastDevice: () =>
     postJson<{ settings: AppSettings }>('/api/settings/last-device/clear'),
 
   openExternalUrl: (url: string) =>
     postJson<{ ok: boolean }>('/api/open-url', { url }),
+
+  setChannelMaster: (side: ChannelMaster) =>
+    postJson<{ ble_state: BleState }>('/api/channel', { side }),
+
+  setPowerOnVolume: (mode: PowerOnVolumeMode) =>
+    postJson<{ ble_state: BleState }>('/api/power-on-volume', { mode }),
+
+  refreshPairedDevices: () =>
+    postJson<{ ble_state: BleState }>('/api/paired-devices/refresh'),
+
+  connectPairedDevice: (mac: string) =>
+    postJson<{ ble_state: BleState }>('/api/paired-devices/connect', { mac }),
+
+  disconnectPairedDevice: (mac: string) =>
+    postJson<{ ble_state: BleState }>('/api/paired-devices/disconnect', { mac }),
+
+  forgetPairedDevice: (mac: string) =>
+    postJson<{ ble_state: BleState }>('/api/paired-devices/forget', { mac }),
+
+  setAutoReconnect: (enabled: boolean) =>
+    postJson<{ settings: AppSettings }>('/api/settings/auto-reconnect', { enabled }),
 }
