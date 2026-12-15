@@ -506,6 +506,15 @@ impl BleController {
             || (!raw_bd.is_empty() && raw_bd != "00:00:00:00:00:00" && want == raw_bd)
     }
 
+    fn is_generic_ble_name(name: &str) -> bool {
+        let low = name.trim().to_ascii_lowercase();
+        low.is_empty()
+            || low == "edifier ble"
+            || low == "edifier speaker"
+            || low == "edifier speaker (ble)"
+            || low.starts_with("(unnamed")
+    }
+
     pub async fn scan(&self, timeout_secs: f64, show_all: bool) -> Result<Vec<ScannedDevice>, String> {
         let adapter = self.get_ready_adapter().await?;
         let wait_secs = timeout_secs.clamp(1.0, 20.0);
@@ -526,7 +535,7 @@ impl BleController {
         let m60_svc = m60_service_uuid();
         let m90_svc = m90_service_uuid();
 
-        let mut results: Vec<(ScannedDevice, bool)> = Vec::new();
+        let mut by_addr: HashMap<String, (ScannedDevice, bool)> = HashMap::new();
         for p in peripherals {
             let props = p.properties().await.ok().flatten();
             let address = Self::peripheral_address_str(&p, props.as_ref());
@@ -568,30 +577,78 @@ impl BleController {
                 None
             };
 
-            let display_name = if !name.is_empty() {
+            let display_name = if !Self::is_generic_ble_name(&name) {
                 name
             } else if is_m90 {
-                "EDIFIER M90 (BLE)".into()
+                "EDIFIER M90".into()
             } else if is_m60 {
-                "EDIFIER M60 (BLE)".into()
-            } else if has_edifier_mfr {
-                "EDIFIER Speaker (BLE)".into()
+                "EDIFIER M60".into()
+            } else if is_edifier {
+                "EDIFIER Speaker".into()
             } else {
                 "(Unnamed BLE device)".into()
             };
 
-            results.push((
-                ScannedDevice {
-                    address,
-                    name: display_name,
-                    rssi,
-                    service_uuids: uuid_strs,
-                    is_edifier,
-                    model,
-                },
-                has_ble_service,
-            ));
+            let key = Self::normalize_peripheral_id(&address).to_ascii_lowercase();
+            match by_addr.get_mut(&key) {
+                Some((existing, existing_ble)) => {
+                    if Self::is_generic_ble_name(&existing.name)
+                        && !Self::is_generic_ble_name(&display_name)
+                    {
+                        existing.name = display_name;
+                    }
+                    for u in uuid_strs {
+                        if !existing.service_uuids.contains(&u) {
+                            existing.service_uuids.push(u);
+                        }
+                    }
+                    *existing_ble |= has_ble_service;
+                    existing.is_edifier |= is_edifier;
+                    if existing.model.is_none() {
+                        existing.model = model;
+                    }
+                    existing.rssi = match (existing.rssi, rssi) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a @ Some(_), None) => a,
+                        (None, b) => b,
+                    };
+                }
+                None => {
+                    by_addr.insert(
+                        key,
+                        (
+                            ScannedDevice {
+                                address,
+                                name: display_name,
+                                rssi,
+                                service_uuids: uuid_strs,
+                                is_edifier,
+                                model,
+                            },
+                            has_ble_service,
+                        ),
+                    );
+                }
+            }
         }
+
+        let mut results: Vec<(ScannedDevice, bool)> = by_addr
+            .into_values()
+            .map(|(mut dev, has_ble)| {
+                if Self::is_generic_ble_name(&dev.name) {
+                    if dev.model.as_deref() == Some("m90") {
+                        dev.name = "EDIFIER M90".into();
+                    } else if dev.model.as_deref() == Some("m60") {
+                        dev.name = "EDIFIER M60".into();
+                    } else if dev.is_edifier {
+                        dev.name = "EDIFIER Speaker".into();
+                    } else {
+                        dev.name = "(Unnamed BLE device)".into();
+                    }
+                }
+                (dev, has_ble)
+            })
+            .collect();
 
         results.sort_by(|(a, a_ble), (b, b_ble)| {
             b.is_edifier
