@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use btleplug::api::{
     Central, CentralEvent, CentralState, Characteristic, Manager as _, Peripheral as _, ScanFilter,
-    WriteType,
+    Service, WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use chrono::Utc;
@@ -529,13 +529,110 @@ impl BleController {
         Ok(self.snapshot())
     }
 
+    fn ble_candidate_score(props: Option<&btleplug::api::PeripheralProperties>) -> u32 {
+        let Some(pr) = props else {
+            return 0;
+        };
+        let m60_adv = m60_adv_uuid();
+        let m90_adv = m90_adv_uuid();
+        let m60_svc = m60_service_uuid();
+        let m90_svc = m90_service_uuid();
+        let mut score = 0u32;
+        if pr.services.iter().any(|u| {
+            *u == m60_adv || *u == m90_adv || *u == m60_svc || *u == m90_svc
+        }) {
+            score += 100;
+        }
+        if pr.manufacturer_data.contains_key(&EDIFIER_MFR_COMPANY_ID) {
+            score += 50;
+        }
+        if pr
+            .local_name
+            .as_deref()
+            .is_some_and(|n| n.to_ascii_lowercase().contains("ble"))
+        {
+            score += 30;
+        }
+        if pr.rssi.is_some() {
+            score += 10;
+        }
+        score
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_bt_mac(addr: &str) -> bool {
+        let parts: Vec<&str> = addr.trim().split(':').collect();
+        parts.len() == 6
+            && parts
+                .iter()
+                .all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn wake_classic_bt_linux(mac: &str) {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::process::Command::new("bluetoothctl")
+                .args(["connect", mac])
+                .output(),
+        )
+        .await;
+    }
+
+    async fn discover_edifier_service(
+        peripheral: &Peripheral,
+        attempts: usize,
+    ) -> (Option<(Service, SpeakerModel)>, Option<String>, Vec<String>) {
+        let m90_svc = m90_service_uuid();
+        let m60_svc = m60_service_uuid();
+        let mut found_service = None;
+        let mut last_discover_err: Option<String> = None;
+        let mut last_seen_uuids: Vec<String> = Vec::new();
+
+        for attempt in 0..attempts {
+            match peripheral.discover_services().await {
+                Ok(()) => {
+                    let services = peripheral.services();
+                    last_seen_uuids = services
+                        .iter()
+                        .map(|s| s.uuid.to_string().to_ascii_lowercase())
+                        .collect();
+                    if let Some(s) = services.iter().find(|s| s.uuid == m90_svc) {
+                        found_service = Some((s.clone(), SpeakerModel::M90));
+                        break;
+                    }
+                    if let Some(s) = services.iter().find(|s| s.uuid == m60_svc) {
+                        found_service = Some((s.clone(), SpeakerModel::M60));
+                        break;
+                    }
+                }
+                Err(e) => {
+                    last_discover_err = Some(e.to_string());
+                }
+            }
+            if attempt + 1 < attempts {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        (found_service, last_discover_err, last_seen_uuids)
+    }
+
     async fn find_peripheral(adapter: &Adapter, address: &str) -> Result<Peripheral, String> {
+        let mut best: Option<(Peripheral, u32)> = None;
         if let Ok(list) = adapter.peripherals().await {
             for p in list {
                 let props = p.properties().await.ok().flatten();
                 if Self::matches_address(address, &p, props.as_ref()) {
-                    return Ok(p);
+                    let score = Self::ble_candidate_score(props.as_ref());
+                    if best.as_ref().is_none_or(|(_, s)| score > *s) {
+                        best = Some((p, score));
+                    }
                 }
+            }
+        }
+        if let Some((p, score)) = best.as_ref() {
+            if *score > 0 {
+                return Ok(p.clone());
             }
         }
 
@@ -544,24 +641,25 @@ impl BleController {
             .await
             .map_err(|e| format!("Failed to scan for {address}: {e}"))?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
-        let mut found: Option<Peripheral> = None;
         while tokio::time::Instant::now() < deadline {
             if let Ok(list) = adapter.peripherals().await {
                 for p in list {
                     let props = p.properties().await.ok().flatten();
                     if Self::matches_address(address, &p, props.as_ref()) {
-                        found = Some(p);
-                        break;
+                        let score = Self::ble_candidate_score(props.as_ref());
+                        if best.as_ref().is_none_or(|(_, s)| score > *s) {
+                            best = Some((p, score));
+                        }
                     }
                 }
             }
-            if found.is_some() {
+            if best.as_ref().is_some_and(|(_, s)| *s > 0) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         let _ = adapter.stop_scan().await;
-        found.ok_or_else(|| {
+        best.map(|(p, _)| p).ok_or_else(|| {
             format!("Bluetooth device {address} not found nearby. Click Scan first and make sure the speaker is awake.")
         })
     }
@@ -599,62 +697,106 @@ impl BleController {
 
         let connect_result: Result<(), String> = async {
             let adapter = self.get_ready_adapter().await?;
-            let peripheral = match Self::find_peripheral(&adapter, &clean_addr).await {
-                Ok(p) => p,
-                Err(err) => {
-                    self.reset_adapter_cache().await;
-                    return Err(err);
-                }
-            };
-            let props = peripheral.properties().await.ok().flatten();
-            let detected_xor = props
-                .as_ref()
-                .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
-                .and_then(|d| extract_xor_key_from_mfr_data(d));
-            *self.xor_key.lock().unwrap() = detected_xor;
-            self.reassembler.lock().unwrap().set_xor_key(detected_xor);
-            if !peripheral.is_connected().await.unwrap_or(false) {
-                tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
-                    .await
-                    .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
-                    .map_err(|e| format!("Failed to connect to {clean_addr}: {e}"))?;
-            }
 
-            let m90_svc = m90_service_uuid();
-            let m60_svc = m60_service_uuid();
-            let mut found_service = None;
+            let mut peripheral_opt: Option<Peripheral> = None;
+            let mut found_service: Option<(Service, SpeakerModel)> = None;
             let mut last_discover_err: Option<String> = None;
             let mut last_seen_uuids: Vec<String> = Vec::new();
+            let mut first_err: Option<String> = None;
 
-            // BlueZ on Linux often takes ~1-3s after connect() to resolve GATT services.
-            for attempt in 0..6 {
-                match peripheral.discover_services().await {
-                    Ok(()) => {
-                        let services = peripheral.services();
-                        last_seen_uuids = services
-                            .iter()
-                            .map(|s| s.uuid.to_string().to_ascii_lowercase())
-                            .collect();
-                        if let Some(s) = services.iter().find(|s| s.uuid == m90_svc) {
-                            found_service = Some((s.clone(), SpeakerModel::M90));
-                            break;
+            match Self::find_peripheral(&adapter, &clean_addr).await {
+                Ok(p) => {
+                    let props = p.properties().await.ok().flatten();
+                    let detected_xor = props
+                        .as_ref()
+                        .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
+                        .and_then(|d| extract_xor_key_from_mfr_data(d));
+                    *self.xor_key.lock().unwrap() = detected_xor;
+                    self.reassembler.lock().unwrap().set_xor_key(detected_xor);
+
+                    if !p.is_connected().await.unwrap_or(false) {
+                        match tokio::time::timeout(Duration::from_secs(15), p.connect()).await {
+                            Ok(Ok(())) => {
+                                let (svc, derr, seen) = Self::discover_edifier_service(&p, 4).await;
+                                found_service = svc;
+                                last_discover_err = derr;
+                                last_seen_uuids = seen;
+                                peripheral_opt = Some(p);
+                            }
+                            Ok(Err(e)) => {
+                                first_err = Some(format!("Failed to connect to {clean_addr}: {e}"));
+                            }
+                            Err(_) => {
+                                first_err = Some(format!("Timed out connecting to {clean_addr}"));
+                            }
                         }
-                        if let Some(s) = services.iter().find(|s| s.uuid == m60_svc) {
-                            found_service = Some((s.clone(), SpeakerModel::M60));
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        last_discover_err = Some(e.to_string());
+                    } else {
+                        let (svc, derr, seen) = Self::discover_edifier_service(&p, 4).await;
+                        found_service = svc;
+                        last_discover_err = derr;
+                        last_seen_uuids = seen;
+                        peripheral_opt = Some(p);
                     }
                 }
-                if attempt < 5 {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                Err(err) => {
+                    first_err = Some(err);
                 }
             }
+
+            #[cfg(target_os = "linux")]
+            if found_service.is_none() && Self::is_bt_mac(&clean_addr) {
+                if let Some(prev) = peripheral_opt.take() {
+                    let _ = prev.disconnect().await;
+                }
+                {
+                    let mut st = self.state.lock().unwrap();
+                    st.notice = Some("Connecting Classic Bluetooth to wake speaker BLE...".into());
+                }
+                self.emit_state();
+
+                Self::wake_classic_bt_linux(&clean_addr).await;
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                if adapter.start_scan(ScanFilter::default()).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                    let _ = adapter.stop_scan().await;
+                }
+
+                if let Ok(p2) = Self::find_peripheral(&adapter, &clean_addr).await {
+                    let props = p2.properties().await.ok().flatten();
+                    let detected_xor = props
+                        .as_ref()
+                        .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
+                        .and_then(|d| extract_xor_key_from_mfr_data(d));
+                    *self.xor_key.lock().unwrap() = detected_xor;
+                    self.reassembler.lock().unwrap().set_xor_key(detected_xor);
+
+                    if !p2.is_connected().await.unwrap_or(false) {
+                        tokio::time::timeout(Duration::from_secs(15), p2.connect())
+                            .await
+                            .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
+                            .map_err(|e| format!("Failed to connect to {clean_addr}: {e}"))?;
+                    }
+                    let (svc, derr, seen) = Self::discover_edifier_service(&p2, 6).await;
+                    found_service = svc;
+                    last_discover_err = derr;
+                    last_seen_uuids = seen;
+                    peripheral_opt = Some(p2);
+                    first_err = None;
+                }
+            }
+
+            let Some(peripheral) = peripheral_opt else {
+                self.reset_adapter_cache().await;
+                return Err(first_err.unwrap_or_else(|| {
+                    format!("Bluetooth device {clean_addr} not found nearby. Click Scan first and make sure the speaker is awake.")
+                }));
+            };
 
             let Some((service, detected_model)) = found_service else {
                 let _ = peripheral.disconnect().await;
+                if let Some(err) = first_err {
+                    return Err(err);
+                }
                 if let Some(err) = last_discover_err {
                     if last_seen_uuids.is_empty() {
                         return Err(format!("Failed to discover GATT services: {err}"));
