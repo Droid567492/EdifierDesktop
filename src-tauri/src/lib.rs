@@ -228,9 +228,21 @@ async fn connect_ble(
     address: String,
 ) -> Result<BleResponse, String> {
     let ble_state = ctx.ble.connect(&address).await?;
+    let actual_addr = ble_state
+        .address
+        .clone()
+        .unwrap_or_else(|| address.trim().to_string());
+    let saved_classic = ctx.ble.saved_classic_mac();
+    let classic_mac = ble_state
+        .classic_mac
+        .as_deref()
+        .or(saved_classic.as_deref());
     ctx.store
-        .set_last_device(&address, Some(&ble_state.device_name));
-    ctx.ble.set_saved_address(Some(address.clone()));
+        .set_last_device(&actual_addr, Some(&ble_state.device_name), classic_mac);
+    ctx.ble.set_saved_address(Some(actual_addr));
+    if let Some(cm) = classic_mac {
+        ctx.ble.set_saved_classic_mac(Some(cm.to_string()));
+    }
     let settings = ctx.enriched_settings(None);
     ctx.emit_event("settings", &settings);
     Ok(BleResponse { ble_state })
@@ -604,6 +616,7 @@ async fn reset_dismissed_alerts(ctx: State<'_, Arc<AppContext>>) -> Result<Setti
 async fn clear_last_device(ctx: State<'_, Arc<AppContext>>) -> Result<SettingsResponse, String> {
     let _ = ctx.store.clear_last_device();
     ctx.ble.set_saved_address(None);
+    ctx.ble.set_saved_classic_mac(None);
     let settings = ctx.enriched_settings(None);
     ctx.emit_event("settings", &settings);
     Ok(SettingsResponse { settings })
@@ -746,6 +759,9 @@ pub fn run() {
             ctx_setup
                 .ble
                 .set_saved_address(startup_settings.last_device_address);
+            ctx_setup
+                .ble
+                .set_saved_classic_mac(startup_settings.last_classic_mac);
             tauri::async_runtime::spawn(Arc::clone(&ctx_setup.ble).run_presence_watcher());
 
             let bridge = Arc::new(VolumeHotkeyBridge::new(Arc::new(TauriHotkeySink {

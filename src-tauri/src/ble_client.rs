@@ -54,6 +54,91 @@ enum BtDeviceStatus {
     Other,
 }
 
+#[derive(Debug, Clone)]
+struct ClassicBtDevice {
+    mac: String,
+    name: String,
+    connected: bool,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn format_bt_mac_u64(mac: u64) -> String {
+    format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        (mac >> 40) & 0xFF,
+        (mac >> 32) & 0xFF,
+        (mac >> 24) & 0xFF,
+        (mac >> 16) & 0xFF,
+        (mac >> 8) & 0xFF,
+        mac & 0xFF
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn list_win_paired_edifier(preferred_mac: Option<u64>) -> Vec<ClassicBtDevice> {
+    use windows::Win32::Devices::Bluetooth::{
+        BluetoothFindDeviceClose, BluetoothFindFirstDevice, BluetoothFindNextDevice,
+        BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS,
+    };
+    use windows::Win32::Foundation::{BOOL, HANDLE};
+
+    let mut results = Vec::new();
+    unsafe {
+        let search_params = BLUETOOTH_DEVICE_SEARCH_PARAMS {
+            dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_SEARCH_PARAMS>() as u32,
+            fReturnAuthenticated: BOOL(1),
+            fReturnRemembered: BOOL(1),
+            fReturnUnknown: BOOL(0),
+            fReturnConnected: BOOL(1),
+            fIssueInquiry: BOOL(0),
+            cTimeoutMultiplier: 0,
+            hRadio: HANDLE::default(),
+        };
+        let mut device_info = BLUETOOTH_DEVICE_INFO {
+            dwSize: std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32,
+            ..Default::default()
+        };
+        let Ok(h_find) = BluetoothFindFirstDevice(&search_params, &mut device_info) else {
+            return results;
+        };
+        loop {
+            let mac_u64 = device_info.Address.Anonymous.ullLong;
+            let is_paired = device_info.fRemembered.as_bool()
+                || device_info.fAuthenticated.as_bool()
+                || device_info.fConnected.as_bool();
+            if is_paired && mac_u64 != 0 {
+                let nul_pos = device_info
+                    .szName
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(device_info.szName.len());
+                let dev_name = String::from_utf16_lossy(&device_info.szName[..nul_pos])
+                    .trim()
+                    .to_string();
+                let low = dev_name.to_ascii_lowercase();
+                let is_pref = preferred_mac == Some(mac_u64);
+                let is_edifier_audio = low.contains("edifier") && low != "edifier ble";
+                if is_pref || is_edifier_audio {
+                    results.push(ClassicBtDevice {
+                        mac: format_bt_mac_u64(mac_u64),
+                        name: if dev_name.is_empty() {
+                            "EDIFIER Speaker".into()
+                        } else {
+                            dev_name
+                        },
+                        connected: device_info.fConnected.as_bool(),
+                    });
+                }
+            }
+            if BluetoothFindNextDevice(h_find, &mut device_info).is_err() {
+                break;
+            }
+        }
+        let _ = BluetoothFindDeviceClose(h_find);
+    }
+    results
+}
+
 #[cfg(target_os = "windows")]
 fn find_win_bt_device(
     mac: u64,
@@ -312,6 +397,7 @@ pub struct BleController {
     user_disconnected: AtomicBool,
     reconnect_address: Mutex<Option<String>>,
     saved_address: Mutex<Option<String>>,
+    saved_classic_mac: Mutex<Option<String>>,
     suppress_auto_connect_until_bt_drop: AtomicBool,
 }
 
@@ -335,6 +421,7 @@ impl BleController {
             user_disconnected: AtomicBool::new(false),
             reconnect_address: Mutex::new(None),
             saved_address: Mutex::new(None),
+            saved_classic_mac: Mutex::new(None),
             suppress_auto_connect_until_bt_drop: AtomicBool::new(false),
         })
     }
@@ -344,6 +431,17 @@ impl BleController {
             .map(|a| a.trim().to_string())
             .filter(|a| !a.is_empty());
         *self.saved_address.lock().unwrap() = clean;
+    }
+
+    pub fn set_saved_classic_mac(&self, mac: Option<String>) {
+        let clean = mac
+            .map(|m| m.trim().to_ascii_uppercase())
+            .filter(|m| !m.is_empty());
+        *self.saved_classic_mac.lock().unwrap() = clean;
+    }
+
+    pub fn saved_classic_mac(&self) -> Option<String> {
+        self.saved_classic_mac.lock().unwrap().clone()
     }
 
     pub fn set_auto_reconnect(&self, enabled: bool) {
@@ -568,14 +666,12 @@ impl BleController {
                 .is_some();
 
             let low_name = name.to_ascii_lowercase();
-            let is_m90 = low_name.contains("m90") || uuids.contains(&m90_adv) || uuids.contains(&m90_svc);
-            let is_m60 = low_name.contains("m60") || uuids.contains(&m60_adv) || uuids.contains(&m60_svc);
-            let has_ble_service = uuids.contains(&m60_adv)
-                || uuids.contains(&m90_adv)
-                || uuids.contains(&m60_svc)
-                || uuids.contains(&m90_svc)
-                || has_edifier_mfr;
-            let is_edifier = low_name.contains("edifier") || is_m60 || is_m90 || has_edifier_mfr;
+            let is_m90 =
+                low_name.contains("m90") || uuids.contains(&m90_adv) || uuids.contains(&m90_svc);
+            let is_m60 =
+                low_name.contains("m60") || uuids.contains(&m60_adv) || uuids.contains(&m60_svc);
+            let has_ble_service = Self::is_edifier_ble_candidate(props.as_ref());
+            let is_edifier = low_name.contains("edifier") || is_m60 || is_m90 || has_ble_service;
 
             if !show_all && !is_edifier {
                 continue;
@@ -643,6 +739,8 @@ impl BleController {
             }
         }
 
+        let paired_classic = Self::list_paired_classic_edifier(None).await;
+
         let mut results: Vec<(ScannedDevice, bool)> = by_addr
             .into_values()
             .map(|(mut dev, has_ble)| {
@@ -660,6 +758,96 @@ impl BleController {
                 (dev, has_ble)
             })
             .collect();
+
+        // Collapse Classic-only Edifier entries into live BLE Edifier entries so the
+        // speaker never shows up twice (even when Classic BT and BLE use different MACs).
+        let ble_edifiers: Vec<(Option<String>, String)> = results
+            .iter()
+            .filter(|(d, has_ble)| d.is_edifier && *has_ble)
+            .map(|(d, _)| {
+                (
+                    d.model.clone(),
+                    Self::normalize_peripheral_id(&d.address).to_ascii_lowercase(),
+                )
+            })
+            .collect();
+
+        if !ble_edifiers.is_empty() {
+            let mut classic_hints: Vec<(Option<String>, String, String)> = Vec::new();
+            results.retain(|(d, has_ble)| {
+                if d.is_edifier && !*has_ble {
+                    let matches_any = ble_edifiers.iter().any(|(bm, _)| {
+                        bm == &d.model || bm.is_none() || d.model.is_none()
+                    });
+                    if matches_any {
+                        classic_hints.push((d.model.clone(), d.name.clone(), d.address.clone()));
+                        return false;
+                    }
+                }
+                true
+            });
+
+            for (c_model, c_name, c_addr) in classic_hints {
+                if let Some((ble_dev, _)) = results.iter_mut().find(|(d, has_ble)| {
+                    d.is_edifier
+                        && *has_ble
+                        && (d.model == c_model || d.model.is_none() || c_model.is_none())
+                }) {
+                    if Self::is_generic_ble_name(&ble_dev.name)
+                        && !Self::is_generic_ble_name(&c_name)
+                    {
+                        ble_dev.name = c_name;
+                    }
+                    if ble_dev.model.is_none() {
+                        ble_dev.model = c_model;
+                    }
+                }
+                if Self::is_bt_mac(&c_addr) && self.saved_classic_mac.lock().unwrap().is_none() {
+                    self.set_saved_classic_mac(Some(c_addr));
+                }
+            }
+        } else {
+            // Speaker is not advertising BLE yet; ensure paired Classic Edifier speakers still appear once.
+            for classic in &paired_classic {
+                let c_key = Self::normalize_peripheral_id(&classic.mac).to_ascii_lowercase();
+                let low = classic.name.to_ascii_lowercase();
+                let c_model = if low.contains("m90") {
+                    Some("m90".to_string())
+                } else if low.contains("m60") {
+                    Some("m60".to_string())
+                } else {
+                    None
+                };
+                let already_present = results.iter().any(|(d, _)| {
+                    Self::normalize_peripheral_id(&d.address).to_ascii_lowercase() == c_key
+                        || (d.is_edifier
+                            && c_model.is_some()
+                            && d.model.as_deref() == c_model.as_deref())
+                });
+                if !already_present {
+                    results.push((
+                        ScannedDevice {
+                            address: classic.mac.clone(),
+                            name: classic.name.clone(),
+                            rssi: None,
+                            service_uuids: Vec::new(),
+                            is_edifier: true,
+                            model: c_model,
+                        },
+                        false,
+                    ));
+                }
+                if self.saved_classic_mac.lock().unwrap().is_none() {
+                    self.set_saved_classic_mac(Some(classic.mac.clone()));
+                }
+            }
+        }
+
+        if let Some(first_classic) = paired_classic.first() {
+            if self.saved_classic_mac.lock().unwrap().is_none() {
+                self.set_saved_classic_mac(Some(first_classic.mac.clone()));
+            }
+        }
 
         results.sort_by(|(a, a_ble), (b, b_ble)| {
             b.is_edifier
@@ -715,6 +903,30 @@ impl BleController {
         Ok(self.snapshot())
     }
 
+    fn is_edifier_ble_candidate(props: Option<&btleplug::api::PeripheralProperties>) -> bool {
+        let Some(pr) = props else {
+            return false;
+        };
+        let m60_adv = m60_adv_uuid();
+        let m90_adv = m90_adv_uuid();
+        let m60_svc = m60_service_uuid();
+        let m90_svc = m90_service_uuid();
+        if pr
+            .services
+            .iter()
+            .any(|u| *u == m60_adv || *u == m90_adv || *u == m60_svc || *u == m90_svc)
+        {
+            return true;
+        }
+        if pr.manufacturer_data.contains_key(&EDIFIER_MFR_COMPANY_ID) {
+            return true;
+        }
+        pr.local_name.as_deref().is_some_and(|n| {
+            let low = n.to_ascii_lowercase();
+            low.contains("edifier") && low.contains("ble")
+        })
+    }
+
     fn ble_candidate_score(props: Option<&btleplug::api::PeripheralProperties>) -> u32 {
         let Some(pr) = props else {
             return 0;
@@ -732,17 +944,216 @@ impl BleController {
         if pr.manufacturer_data.contains_key(&EDIFIER_MFR_COMPANY_ID) {
             score += 50;
         }
-        if pr
-            .local_name
-            .as_deref()
-            .is_some_and(|n| n.to_ascii_lowercase().contains("ble"))
-        {
+        if pr.local_name.as_deref().is_some_and(|n| {
+            let low = n.to_ascii_lowercase();
+            low.contains("edifier") && low.contains("ble")
+        }) {
             score += 30;
         }
         if pr.rssi.is_some() {
             score += 10;
         }
         score
+    }
+
+    async fn list_paired_classic_edifier(preferred_mac: Option<&str>) -> Vec<ClassicBtDevice> {
+        #[cfg(target_os = "linux")]
+        {
+            let pref_clean = preferred_mac
+                .map(|m| m.trim().to_ascii_uppercase())
+                .filter(|m| Self::is_bt_mac(m));
+            let mut candidates: Vec<(String, String)> = Vec::new();
+            if let Ok(Ok(out)) = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new("bluetoothctl")
+                    .args(["devices"])
+                    .output(),
+            )
+            .await
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for raw in text.lines() {
+                    if let Some(rest) = raw.trim().strip_prefix("Device ") {
+                        if let Some((mac_raw, name_raw)) = rest.split_once(' ') {
+                            let mac = mac_raw.trim().to_ascii_uppercase();
+                            let name = name_raw.trim().to_string();
+                            let low = name.to_ascii_lowercase();
+                            let is_pref = pref_clean
+                                .as_deref()
+                                .is_some_and(|p| p.eq_ignore_ascii_case(&mac));
+                            let is_edifier_name =
+                                low.contains("edifier") && low != "edifier ble";
+                            if Self::is_bt_mac(&mac) && (is_pref || is_edifier_name) {
+                                candidates.push((mac, name));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(pref) = pref_clean {
+                if !candidates
+                    .iter()
+                    .any(|(m, _)| m.eq_ignore_ascii_case(&pref))
+                {
+                    candidates.push((pref, String::new()));
+                }
+            }
+
+            let mut results = Vec::new();
+            for (mac, hint_name) in candidates {
+                let Ok(Ok(out)) = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::process::Command::new("bluetoothctl")
+                        .args(["info", &mac])
+                        .output(),
+                )
+                .await
+                else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&out.stdout);
+                let mut paired = false;
+                let mut bredr_paired = false;
+                let mut connected = false;
+                let mut has_audio_sink = false;
+                let mut info_name = String::new();
+                for raw in text.lines() {
+                    let line = raw.trim();
+                    if line == "Paired: yes" {
+                        paired = true;
+                    } else if line == "BREDR.Paired: yes" {
+                        paired = true;
+                        bredr_paired = true;
+                    } else if line == "Connected: yes" || line == "BREDR.Connected: yes" {
+                        connected = true;
+                    } else if line.contains("0000110b-") || line.starts_with("UUID: Audio Sink") {
+                        has_audio_sink = true;
+                    } else if let Some(n) = line.strip_prefix("Name: ") {
+                        info_name = n.trim().to_string();
+                    } else if info_name.is_empty() {
+                        if let Some(a) = line.strip_prefix("Alias: ") {
+                            info_name = a.trim().to_string();
+                        }
+                    }
+                }
+                let final_name = if !info_name.is_empty() {
+                    info_name
+                } else if !hint_name.is_empty() {
+                    hint_name
+                } else {
+                    "EDIFIER Speaker".to_string()
+                };
+                let low = final_name.to_ascii_lowercase();
+                if paired && (!low.contains("ble") || bredr_paired || has_audio_sink) {
+                    results.push(ClassicBtDevice {
+                        mac,
+                        name: final_name,
+                        connected,
+                    });
+                }
+            }
+            results
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let pref_u64 = preferred_mac.and_then(Self::parse_bt_mac_u64);
+            tokio::task::spawn_blocking(move || list_win_paired_edifier(pref_u64))
+                .await
+                .unwrap_or_default()
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let pref_arg = preferred_mac.unwrap_or("");
+            let script = r#"
+ObjC.import('IOBluetooth');
+function run(argv) {
+  var pref = String(argv[0] || '').toLowerCase().replace(/[:-]/g, '');
+  var raw = $.IOBluetoothDevice.pairedDevices();
+  var list = raw ? ObjC.unwrap(raw) : [];
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var d = list[i];
+    var name = String(ObjC.unwrap(d.name()) || '').trim();
+    var addr = String(ObjC.unwrap(d.addressString()) || '').trim().toUpperCase().replace(/-/g, ':');
+    var low = name.toLowerCase();
+    var normAddr = addr.toLowerCase().replace(/[:-]/g, '');
+    var isPref = pref.length === 12 && normAddr === pref;
+    var isEdifier = low.indexOf('edifier') !== -1 && low !== 'edifier ble';
+    if (addr && (isPref || isEdifier)) {
+      out.push(addr + '\t' + (d.isConnected() ? '1' : '0') + '\t' + (name || 'EDIFIER Speaker'));
+    }
+  }
+  return out.join('\n');
+}
+"#;
+            let Ok(Ok(out)) = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new("osascript")
+                    .args(["-l", "JavaScript", "-e", script, pref_arg])
+                    .output(),
+            )
+            .await
+            else {
+                return Vec::new();
+            };
+            let mut results = Vec::new();
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut parts = line.splitn(3, '\t');
+                let Some(mac) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let connected = parts.next().map(str::trim) == Some("1");
+                let name = parts
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("EDIFIER Speaker");
+                results.push(ClassicBtDevice {
+                    mac: mac.to_string(),
+                    name: name.to_string(),
+                    connected,
+                });
+            }
+            results
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            let _ = preferred_mac;
+            Vec::new()
+        }
+    }
+
+    async fn resolve_classic_bt_target(&self, addr_hint: &str) -> Option<ClassicBtDevice> {
+        let saved_classic = self.saved_classic_mac.lock().unwrap().clone();
+        let pref = if Self::is_bt_mac(addr_hint) {
+            Some(addr_hint)
+        } else {
+            saved_classic.as_deref()
+        };
+        let list = Self::list_paired_classic_edifier(pref).await;
+        if list.is_empty() {
+            return None;
+        }
+        if Self::is_bt_mac(addr_hint) {
+            if let Some(m) = list
+                .iter()
+                .find(|d| d.mac.eq_ignore_ascii_case(addr_hint.trim()))
+            {
+                return Some(m.clone());
+            }
+        }
+        if let Some(ref sc) = saved_classic {
+            if let Some(m) = list.iter().find(|d| d.mac.eq_ignore_ascii_case(sc)) {
+                return Some(m.clone());
+            }
+        }
+        list.iter()
+            .find(|d| d.connected)
+            .cloned()
+            .or_else(|| list.into_iter().next())
     }
 
     #[allow(dead_code)]
@@ -1046,20 +1457,33 @@ function run(argv) {
         (found_service, last_discover_err, last_seen_uuids)
     }
 
-    async fn find_peripheral(adapter: &Adapter, address: &str) -> Result<Peripheral, String> {
-        let mut best: Option<(Peripheral, u32)> = None;
+    async fn find_ble_peripheral(
+        adapter: &Adapter,
+        target_addr: &str,
+        allow_edifier_ble_fallback: bool,
+    ) -> Result<Peripheral, String> {
+        let mut best_exact: Option<(Peripheral, u32)> = None;
+        let mut best_edifier_ble: Option<(Peripheral, u32)> = None;
+
         if let Ok(list) = adapter.peripherals().await {
             for p in list {
                 let props = p.properties().await.ok().flatten();
-                if Self::matches_address(address, &p, props.as_ref()) {
-                    let score = Self::ble_candidate_score(props.as_ref());
-                    if best.as_ref().is_none_or(|(_, s)| score > *s) {
-                        best = Some((p, score));
-                    }
+                let score = Self::ble_candidate_score(props.as_ref());
+                if Self::matches_address(target_addr, &p, props.as_ref())
+                    && best_exact.as_ref().is_none_or(|(_, s)| score > *s)
+                {
+                    best_exact = Some((p.clone(), score));
+                }
+                if Self::is_edifier_ble_candidate(props.as_ref())
+                    && score >= BLE_CONFIRMED_SCORE
+                    && best_edifier_ble.as_ref().is_none_or(|(_, s)| score > *s)
+                {
+                    best_edifier_ble = Some((p, score));
                 }
             }
         }
-        if let Some((p, score)) = best.as_ref() {
+
+        if let Some((p, score)) = best_exact.as_ref() {
             if *score >= BLE_CONFIRMED_SCORE {
                 return Ok(p.clone());
             }
@@ -1068,28 +1492,55 @@ function run(argv) {
         adapter
             .start_scan(ScanFilter::default())
             .await
-            .map_err(|e| format!("Failed to scan for {address}: {e}"))?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+            .map_err(|e| format!("Failed to scan for {target_addr}: {e}"))?;
+        let started = tokio::time::Instant::now();
+        let deadline = started + Duration::from_secs(8);
         while tokio::time::Instant::now() < deadline {
             if let Ok(list) = adapter.peripherals().await {
                 for p in list {
                     let props = p.properties().await.ok().flatten();
-                    if Self::matches_address(address, &p, props.as_ref()) {
-                        let score = Self::ble_candidate_score(props.as_ref());
-                        if best.as_ref().is_none_or(|(_, s)| score > *s) {
-                            best = Some((p, score));
-                        }
+                    let score = Self::ble_candidate_score(props.as_ref());
+                    if Self::matches_address(target_addr, &p, props.as_ref())
+                        && best_exact.as_ref().is_none_or(|(_, s)| score > *s)
+                    {
+                        best_exact = Some((p.clone(), score));
+                    }
+                    if Self::is_edifier_ble_candidate(props.as_ref())
+                        && score >= BLE_CONFIRMED_SCORE
+                        && best_edifier_ble.as_ref().is_none_or(|(_, s)| score > *s)
+                    {
+                        best_edifier_ble = Some((p, score));
                     }
                 }
             }
-            if best.as_ref().is_some_and(|(_, s)| *s >= BLE_CONFIRMED_SCORE) {
+            if best_exact
+                .as_ref()
+                .is_some_and(|(_, s)| *s >= BLE_CONFIRMED_SCORE)
+            {
+                break;
+            }
+            if allow_edifier_ble_fallback
+                && best_edifier_ble.is_some()
+                && started.elapsed() >= Duration::from_secs(1)
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         let _ = adapter.stop_scan().await;
-        best.map(|(p, _)| p).ok_or_else(|| {
-            format!("Bluetooth device {address} not found nearby. Click Scan first and make sure the speaker is awake.")
+
+        if let Some((p, score)) = best_exact.as_ref() {
+            if *score >= BLE_CONFIRMED_SCORE {
+                return Ok(p.clone());
+            }
+        }
+        if allow_edifier_ble_fallback {
+            if let Some((p, _)) = best_edifier_ble {
+                return Ok(p);
+            }
+        }
+        best_exact.map(|(p, _)| p).ok_or_else(|| {
+            format!("Bluetooth device {target_addr} not found nearby. Click Scan first and make sure the speaker is awake.")
         })
     }
 
@@ -1129,30 +1580,32 @@ function run(argv) {
         self.emit_state();
 
         let connect_result: Result<(), String> = async {
-            if !preserve_reconnect
-                && Self::bt_device_status(&clean_addr).await
-                    == BtDeviceStatus::PairedDisconnected
-            {
-                {
-                    let mut st = self.state.lock().unwrap();
-                    st.notice = Some("Connecting Bluetooth audio device...".into());
+            let classic_target = self.resolve_classic_bt_target(&clean_addr).await;
+            if let Some(ref classic) = classic_target {
+                self.set_saved_classic_mac(Some(classic.mac.clone()));
+                if !preserve_reconnect && !classic.connected {
+                    {
+                        let mut st = self.state.lock().unwrap();
+                        st.notice = Some("Connecting Bluetooth audio device...".into());
+                    }
+                    self.emit_state();
+
+                    Self::connect_bt_device(&classic.mac).await?;
+
+                    {
+                        let mut st = self.state.lock().unwrap();
+                        st.notice = Some("Bluetooth connected. Discovering speaker BLE...".into());
+                    }
+                    self.emit_state();
+
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    self.reset_adapter_cache().await;
                 }
-                self.emit_state();
-
-                Self::connect_bt_device(&clean_addr).await?;
-
-                {
-                    let mut st = self.state.lock().unwrap();
-                    st.notice = Some("Bluetooth connected. Discovering speaker BLE...".into());
-                }
-                self.emit_state();
-
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-                self.reset_adapter_cache().await;
             }
 
+            let allow_ble_fallback = classic_target.is_some() || Self::is_bt_mac(&clean_addr);
             let adapter = self.get_ready_adapter().await?;
-            let peripheral = match Self::find_peripheral(&adapter, &clean_addr).await {
+            let peripheral = match Self::find_ble_peripheral(&adapter, &clean_addr, allow_ble_fallback).await {
                 Ok(p) => p,
                 Err(e) => {
                     self.reset_adapter_cache().await;
@@ -1161,6 +1614,16 @@ function run(argv) {
             };
 
             let props = peripheral.properties().await.ok().flatten();
+            let actual_ble_addr = Self::peripheral_address_str(&peripheral, props.as_ref());
+            *self.reconnect_address.lock().unwrap() = Some(actual_ble_addr.clone());
+            {
+                let mut st = self.state.lock().unwrap();
+                st.address = Some(actual_ble_addr.clone());
+                if let Some(ref c) = classic_target {
+                    st.classic_mac = Some(c.mac.clone());
+                }
+            }
+
             let detected_xor = props
                 .as_ref()
                 .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
@@ -1172,8 +1635,8 @@ function run(argv) {
                 if !peripheral.is_connected().await.unwrap_or(false) {
                     tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
                         .await
-                        .map_err(|_| format!("Timed out connecting to {clean_addr}"))?
-                        .map_err(|e| format!("Failed to connect to {clean_addr}: {e}"))?;
+                        .map_err(|_| format!("Timed out connecting to {actual_ble_addr}"))?
+                        .map_err(|e| format!("Failed to connect to {actual_ble_addr}: {e}"))?;
                     Self::discover_edifier_service(&peripheral, 6).await
                 } else {
                     let (svc, derr, seen) = Self::discover_edifier_service(&peripheral, 6).await;
@@ -1191,7 +1654,7 @@ function run(argv) {
                 #[cfg(not(target_os = "linux"))]
                 let _ = peripheral.disconnect().await;
                 #[cfg(target_os = "linux")]
-                if !Self::is_bt_mac(&clean_addr) {
+                if !Self::is_bt_mac(&actual_ble_addr) {
                     let _ = peripheral.disconnect().await;
                 }
                 if let Some(err) = last_discover_err {
@@ -1368,17 +1831,32 @@ function run(argv) {
     }
 
     pub async fn disconnect_full(&self) -> SpeakerState {
-        let prev_addr = self
-            .state
-            .lock()
-            .unwrap()
-            .address
-            .clone()
-            .or_else(|| self.reconnect_address.lock().unwrap().clone());
+        let (prev_addr, state_classic_mac) = {
+            let st = self.state.lock().unwrap();
+            (
+                st.address
+                    .clone()
+                    .or_else(|| self.reconnect_address.lock().unwrap().clone()),
+                st.classic_mac.clone(),
+            )
+        };
+        let saved_classic = self.saved_classic_mac();
         self.suppress_auto_connect_until_bt_drop
             .store(true, Ordering::Relaxed);
         let st = self.disconnect_inner(false).await;
-        if let Some(addr) = prev_addr {
+        let classic_to_disconnect = if let Some(m) = state_classic_mac {
+            Some(m)
+        } else if let Some(m) = saved_classic {
+            Some(m)
+        } else {
+            Self::list_paired_classic_edifier(None)
+                .await
+                .into_iter()
+                .find(|d| d.connected)
+                .map(|d| d.mac)
+                .or(prev_addr)
+        };
+        if let Some(addr) = classic_to_disconnect {
             Self::disconnect_bt_device(&addr).await;
         }
         st
@@ -1476,13 +1954,46 @@ function run(argv) {
                 continue;
             }
 
-            let Some(addr) = self.saved_address.lock().unwrap().clone() else {
+            let saved_addr = self.saved_address.lock().unwrap().clone();
+            let saved_classic = self.saved_classic_mac.lock().unwrap().clone();
+            if saved_addr.is_none() && saved_classic.is_none() {
                 prev_bt_connected = false;
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 continue;
+            }
+
+            let pref = saved_classic
+                .as_deref()
+                .or_else(|| saved_addr.as_deref().filter(|a| Self::is_bt_mac(a)));
+            let classic_list = Self::list_paired_classic_edifier(pref).await;
+            let matched_classic = if let Some(ref sc) = saved_classic {
+                classic_list
+                    .iter()
+                    .find(|d| d.mac.eq_ignore_ascii_case(sc))
+                    .or_else(|| classic_list.iter().find(|d| d.connected))
+                    .cloned()
+            } else {
+                classic_list
+                    .iter()
+                    .find(|d| d.connected)
+                    .or_else(|| classic_list.first())
+                    .cloned()
             };
 
-            if Self::bt_device_status(&addr).await != BtDeviceStatus::Connected {
+            let classic_connected = match matched_classic.as_ref() {
+                Some(c) => {
+                    if saved_classic.is_none() {
+                        self.set_saved_classic_mac(Some(c.mac.clone()));
+                    }
+                    c.connected
+                }
+                None => match saved_addr.as_deref() {
+                    Some(addr) => Self::bt_device_status(addr).await == BtDeviceStatus::Connected,
+                    None => false,
+                },
+            };
+
+            if !classic_connected {
                 prev_bt_connected = false;
                 self.suppress_auto_connect_until_bt_drop
                     .store(false, Ordering::Relaxed);
@@ -1499,7 +2010,7 @@ function run(argv) {
             }
 
             if !prev_bt_connected {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                tokio::time::sleep(Duration::from_millis(1500)).await;
             }
             prev_bt_connected = true;
 
@@ -1517,8 +2028,16 @@ function run(argv) {
                 continue;
             }
 
+            let target_addr = match saved_addr.or_else(|| matched_classic.map(|c| c.mac)) {
+                Some(a) => a,
+                None => {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    continue;
+                }
+            };
+
             self.reset_adapter_cache().await;
-            match self.connect_inner(&addr, true).await {
+            match self.connect_inner(&target_addr, true).await {
                 Ok(_) => {
                     tokio::time::sleep(Duration::from_secs(4)).await;
                 }
@@ -1586,12 +2105,20 @@ function run(argv) {
         let waiter = self.pending.lock().unwrap().remove(&key);
         let unsolicited = waiter.is_none();
 
-        let state_changed = {
+        let (state_changed, learned_classic) = {
             let mut st = self.state.lock().unwrap();
             let before = st.clone();
             Self::apply_frame_to_state(&mut st, &frame, unsolicited);
-            *st != before
+            let classic = if st.classic_mac != before.classic_mac {
+                st.classic_mac.clone()
+            } else {
+                None
+            };
+            (*st != before, classic)
         };
+        if let Some(mac) = learned_classic {
+            self.set_saved_classic_mac(Some(mac));
+        }
 
         if let Some(tx) = waiter {
             let _ = tx.send(frame);

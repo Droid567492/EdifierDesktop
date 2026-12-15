@@ -104,6 +104,8 @@ struct StoredConfig {
     #[serde(default)]
     last_device_name: Option<String>,
     #[serde(default)]
+    last_classic_mac: Option<String>,
+    #[serde(default)]
     hotkey_sync_enabled: bool,
     #[serde(default = "default_true")]
     lock_usb_volume_on_sync: bool,
@@ -126,6 +128,7 @@ impl Default for StoredConfig {
         Self {
             last_device_address: None,
             last_device_name: None,
+            last_classic_mac: None,
             hotkey_sync_enabled: false,
             lock_usb_volume_on_sync: true,
             auto_check_updates: true,
@@ -140,6 +143,7 @@ impl Default for StoredConfig {
 pub struct SettingsSnapshot {
     pub last_device_address: Option<String>,
     pub last_device_name: Option<String>,
+    pub last_classic_mac: Option<String>,
     pub hotkey_sync_enabled: bool,
     pub lock_usb_volume_on_sync: bool,
     pub auto_check_updates: bool,
@@ -275,6 +279,7 @@ impl PresetsStore {
         SettingsSnapshot {
             last_device_address: cfg.last_device_address.clone(),
             last_device_name: cfg.last_device_name.clone(),
+            last_classic_mac: cfg.last_classic_mac.clone(),
             hotkey_sync_enabled: cfg.hotkey_sync_enabled,
             lock_usb_volume_on_sync: cfg.lock_usb_volume_on_sync,
             auto_check_updates: cfg.auto_check_updates,
@@ -290,12 +295,18 @@ impl PresetsStore {
         Self::settings_from(&cfg)
     }
 
-    pub fn set_last_device(&self, address: &str, name: Option<&str>) {
+    pub fn set_last_device(&self, address: &str, name: Option<&str>, classic_mac: Option<&str>) {
         let mut cfg = self.data.lock().unwrap();
         cfg.last_device_address = Some(address.to_string());
         if let Some(n) = name {
             if !n.is_empty() {
                 cfg.last_device_name = Some(n.to_string());
+            }
+        }
+        if let Some(mac) = classic_mac {
+            let trimmed = mac.trim();
+            if !trimmed.is_empty() {
+                cfg.last_classic_mac = Some(trimmed.to_string());
             }
         }
         self.save_locked(&cfg);
@@ -305,6 +316,7 @@ impl PresetsStore {
         let mut cfg = self.data.lock().unwrap();
         cfg.last_device_address = None;
         cfg.last_device_name = None;
+        cfg.last_classic_mac = None;
         self.save_locked(&cfg);
         Self::settings_from(&cfg)
     }
