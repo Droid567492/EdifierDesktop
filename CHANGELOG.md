@@ -2,6 +2,10 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.13] - 2026-12-16
+- **Copy BLE Scan Diagnostics for GitHub (Diagnostics Mode)**: Added a 1-click **Copy BLE Scan Diagnostics for GitHub** button inside both the Connect modal and the Hardware Telemetry & BLE Frame Inspector drawer when Diagnostics mode is enabled, copying formatted Markdown with scanned BLE service UUIDs, manufacturer data (`0xXXXX`), USB-C IDs, and device telemetry for Device Support Requests.
+- **Add-a-Device Contribution Guide**: Added `docs/ADD_A_DEVICE.md` and linked GitHub Discussions in the issue chooser to make requesting and testing new Edifier speaker models effortless.
+
 ## [v2.0.0-beta.12] - 2026-12-15
 - **Linux Auto-Close & Relaunch After Updates**: After installing `.deb`, `.rpm`, `.pkg.tar.zst`, or portable `.tar.gz` updates on Linux, the app now waits for `pkexec` installation to succeed, cleanly exits the old instance to release the single-instance lock, and automatically relaunches the updated version.
 - **Supported Devices & Device Support Requests**: Added a Supported Devices list (`Edifier M60`, `Edifier M90`) to the README along with a new **Device Support Request** GitHub issue template for community hardware requests and testing collaboration.
