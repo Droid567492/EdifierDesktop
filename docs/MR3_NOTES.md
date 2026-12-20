@@ -24,9 +24,12 @@ Captured on real hardware (firmware reply `01 00 07`) and cross-checked against 
 - The MR3's inputs are balanced TRS, RCA, 3.5 mm AUX and Bluetooth; it has no USB audio input, so the USB-C
   audio panel and status pill are hidden for it.
 
+## Verified by write tests (read back from the speaker)
+- EQ mode `0xC4` with the full 7 bytes: Music = `0`, Monitor = `1`, Custom = `2`, calibration kept each time. Switching the preset in the
+  app changes the speaker's LED colour end to end. (Two earlier script runs showed no LED change; the cause is unknown.)
+- Acoustic Tuning writes: low cutoff, slope, acoustic space and desktop control all read back correctly. Prompt tone `0x87` toggles.
+
 ## Taken from the ConneX app, not yet exercised on hardware
-- **EQ modes**: the manual lists Music (green), Monitor (red) and Custom (white). Music = `0` and Monitor = `1` are
-  assumed. To check without writing anything, press the speaker's own mode button and read `0xD5`.
 - **Acoustic Tuning** (the app's "Acoustic Tuning" screen) lives in the `0xD5` / `0xC4` payload, not in its own opcode:
   - Low cutoff: raw byte = Hz, 20..100, in 5 Hz steps (10 Hz when the group byte is 2; the MR3 reports 1). Out of the
     box it reads 35 Hz. The app sends 20 instead of 0.
