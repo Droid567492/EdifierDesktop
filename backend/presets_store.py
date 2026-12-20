@@ -1,4 +1,4 @@
-"""Persistent local configuration and saved custom EQ profiles (6-band M60 & 9-band M90)."""
+"""Persistent local configuration and saved custom EQ profiles (6-band M60 & 9-band M90 / MR3)."""
 
 from __future__ import annotations
 
@@ -260,7 +260,7 @@ class PresetsStore:
             if model
             else ("m90" if len(freqs) == 9 or len(gains_db) == 9 else "m60")
         )
-        max_bands = 9 if resolved_model == "m90" else 6
+        max_bands = 9 if resolved_model in ("m90", "mr3") else 6
         profile = SavedEqProfile(
             id=f"user-{uuid.uuid4().hex[:8]}",
             name=clean_name[:32],
