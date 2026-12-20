@@ -14,6 +14,17 @@ export interface CustomEqState {
   name: string
 }
 
+/** MR3 "Acoustic Tuning" (room compensation), as read back from the speaker. */
+export interface Mr3Calibration {
+  low_cutoff_hz: number
+  low_cutoff_min_hz: number
+  low_cutoff_max_hz: number
+  low_cutoff_step_hz: number
+  slope_db: number
+  acoustic_space_db: number
+  desktop_control: boolean
+}
+
 export interface Capabilities {
   raw_hex: string
   eq_profile: number | null
@@ -31,7 +42,7 @@ export interface Capabilities {
   sub_out?: boolean
 }
 
-export type SpeakerModel = 'm60' | 'm90'
+export type SpeakerModel = 'm60' | 'm90' | 'mr3'
 export type ChannelMaster = 'right' | 'left'
 export type PowerOnVolumeMode = 'range' | 'restore'
 export interface PairedBtDevice {
@@ -69,6 +80,7 @@ export interface BleState {
   max_volume: number
   eq_preset: EqPreset
   custom_eq: CustomEqState
+  eq_calibration: Mr3Calibration | null
   ldac_mode: LdacMode
   prompt_tone: boolean
   smart_light_timer: SmartLightTimer

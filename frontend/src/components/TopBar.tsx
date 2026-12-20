@@ -102,7 +102,7 @@ export function TopBar({
         <div style={{ minWidth: 0 }}>
           <h1 className="brand-title">Edifier M60 / M90 // Studio Control</h1>
           <div className="brand-sub">
-            <span className="mono">{ble.device_name || 'EDIFIER M60 / M90'}</span>
+            <span className="mono">{ble.device_name || 'EDIFIER M60 / M90 / MR3'}</span>
             {ble.connected && (
               <span className="badge mono">{(ble.model || 'm60').toUpperCase()}</span>
             )}
@@ -119,7 +119,7 @@ export function TopBar({
           title={
             ble.connected
               ? 'Click to manage or disconnect BLE link'
-              : 'Scan and connect to Edifier M60 / M90 via Bluetooth LE'
+              : 'Scan and connect to Edifier M60 / M90 / MR3 via Bluetooth LE'
           }
         >
           {ble.connected ? <BluetoothConnected size={14} /> : <Bluetooth size={14} />}
@@ -141,19 +141,21 @@ export function TopBar({
           </button>
         )}
 
-        <div
-          className={`status-pill ${usb.connected || usb.usb_hardware_present ? 'usb-on' : ''}`}
-          title={usb.protocol_note}
-        >
-          <Usb size={14} />
-          <span>
-            {usb.connected
-              ? `USB-C: ${usb.volume_percent ?? '--'}%`
-              : usb.usb_hardware_present
-                ? 'USB-C: Attached'
-                : 'USB-C: Not Detected'}
-          </span>
-        </div>
+        {ble.model !== 'mr3' && (
+          <div
+            className={`status-pill ${usb.connected || usb.usb_hardware_present ? 'usb-on' : ''}`}
+            title={usb.protocol_note}
+          >
+            <Usb size={14} />
+            <span>
+              {usb.connected
+                ? `USB-C: ${usb.volume_percent ?? '--'}%`
+                : usb.usb_hardware_present
+                  ? 'USB-C: Attached'
+                  : 'USB-C: Not Detected'}
+            </span>
+          </div>
+        )}
 
         <button
           className="btn btn-icon"
@@ -248,6 +250,24 @@ export function TopBar({
                 </span>
                 <span className={`badge ${ble.demo_mode && ble.model === 'm90' ? 'hires' : ''}`}>
                   {ble.demo_mode && ble.model === 'm90' ? 'ON' : 'OFF'}
+                </span>
+              </button>
+
+              <button
+                className={`dropdown-item ${ble.demo_mode && ble.model === 'mr3' ? 'active-amber' : ''}`}
+                role="menuitemcheckbox"
+                aria-checked={ble.demo_mode && ble.model === 'mr3'}
+                onClick={() => {
+                  onToggleDemo('mr3')
+                  setMenuOpen(false)
+                }}
+              >
+                <span className="dropdown-item-label">
+                  <Cpu size={14} />
+                  <span>Demo Mode: MR3</span>
+                </span>
+                <span className={`badge ${ble.demo_mode && ble.model === 'mr3' ? 'hires' : ''}`}>
+                  {ble.demo_mode && ble.model === 'mr3' ? 'ON' : 'OFF'}
                 </span>
               </button>
 

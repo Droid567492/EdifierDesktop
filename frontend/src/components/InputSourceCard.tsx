@@ -25,6 +25,11 @@ const M60_SOURCES: { id: InputSource; label: string; sub: string; icon: typeof B
   { id: 'aux', label: 'AUX In', sub: '3.5mm Analog', icon: Cable },
 ]
 
+// The MR3's capability report has no input-switching bit, so this card only shows its input.
+const MR3_SOURCES: { id: InputSource; label: string; sub: string; icon: typeof Bluetooth }[] = [
+  { id: 'bluetooth', label: 'Bluetooth', sub: 'A2DP', icon: Bluetooth },
+]
+
 const M90_SOURCES: { id: InputSource; label: string; sub: string; icon: typeof Bluetooth }[] = [
   { id: 'bluetooth', label: 'Bluetooth', sub: 'A2DP / LDAC', icon: Bluetooth },
   { id: 'usb', label: 'USB-C', sub: 'UAC PCM', icon: Usb },
@@ -39,7 +44,8 @@ export function InputSourceCard({
   onPlayback,
 }: InputSourceCardProps) {
   const disabled = !ble.connected
-  const sources = ble.model === 'm90' ? M90_SOURCES : M60_SOURCES
+  const isMr3 = ble.model === 'mr3'
+  const sources = isMr3 ? MR3_SOURCES : ble.model === 'm90' ? M90_SOURCES : M60_SOURCES
   const isHiRes =
     ble.audio_decoding_code === 0x04 ||
     ble.audio_decoding_code === 0x05 ||
@@ -54,21 +60,27 @@ export function InputSourceCard({
         </h2>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           {ble.input_settling && <span className="badge">Settling…</span>}
-          <span className={`badge ${isHiRes ? 'hires' : ''}`}>
-            {isHiRes && <Sparkles size={11} />}
-            {ble.audio_decoding}
-          </span>
+          {!isMr3 && (
+            <span className={`badge ${isHiRes ? 'hires' : ''}`}>
+              {isHiRes && <Sparkles size={11} />}
+              {ble.audio_decoding}
+            </span>
+          )}
         </div>
       </div>
 
-      <div className={`source-grid ${ble.model === 'm90' ? 'five-col' : ''}`}>
+      <div
+        className={`source-grid ${ble.model === 'm90' ? 'five-col' : ''}`}
+        style={isMr3 ? { gridTemplateColumns: '1fr' } : undefined}
+      >
         {sources.map(({ id, label, sub, icon: Icon }) => {
           const active = ble.input_source === id
           return (
             <button
               key={id}
               className={`source-tile ${active ? 'active' : ''} ${id === 'usb' ? 'usb' : ''}`}
-              disabled={disabled}
+              disabled={disabled || isMr3}
+              style={isMr3 ? { cursor: 'default', opacity: 1 } : undefined}
               onClick={() => onSelectInput(id)}
             >
               <Icon size={20} />
@@ -125,8 +137,9 @@ export function InputSourceCard({
       </div>
 
       <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-        Note: The Edifier M60 / M90 USB-C port carries UAC audio only; all DSP, EQ,
-        and input commands travel over BLE concurrently even while listening over USB-C.
+        {isMr3
+          ? "Note: The MR3 doesn't report input switching over Bluetooth LE, so inputs can't be changed from this app."
+          : 'Note: The Edifier M60 / M90 USB-C port carries UAC audio only; all DSP, EQ, and input commands travel over BLE concurrently even while listening over USB-C.'}
       </div>
     </section>
   )
