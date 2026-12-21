@@ -35,6 +35,12 @@ const M90_PRESETS: { id: EqPreset; label: string }[] = [
   { id: 'custom', label: 'Custom' },
 ]
 
+const MR3_PRESETS: { id: EqPreset; label: string }[] = [
+  { id: 'music', label: 'Music' },
+  { id: 'monitor', label: 'Monitor' },
+  { id: 'custom', label: 'Custom' },
+]
+
 function formatFreq(hz: number): string {
   return hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`
 }
@@ -60,11 +66,14 @@ export function EqualizerCard({
   }, [ble.custom_eq.bands])
 
   const disabled = !ble.connected
-  const isM90 = ble.model === 'm90'
-  const presets = isM90 ? M90_PRESETS : M60_PRESETS
+  // M90 and MR3 share the same nine fixed bands (62 Hz - 16 kHz, +/-3 dB); only the M60 has six.
+  const isNineBand = ble.model === 'm90' || ble.model === 'mr3'
+  const presets =
+    ble.model === 'mr3' ? MR3_PRESETS : isNineBand ? M90_PRESETS : M60_PRESETS
   const isCustomActive = ble.eq_preset === 'customized' || ble.eq_preset === 'custom'
+  // Saved curves are interchangeable between speakers with the same band layout.
   const visibleSavedPresets = savedPresets.filter(
-    (p) => (p.model ?? (p.freqs.length === 9 ? 'm90' : 'm60')) === ble.model,
+    (p) => p.freqs.length === (isNineBand ? 9 : 6),
   )
 
   const handleSliderChange = (idx: number, gainDb: number) => {
@@ -134,7 +143,7 @@ export function EqualizerCard({
       <div className="card-header" style={{ flexWrap: 'wrap' }}>
         <h2 className="card-title">
           <Sliders size={15} style={{ color: 'var(--accent-amber)' }} />
-          {isM90 ? '9-Band DSP Equalizer' : '6-Band DSP Equalizer'}
+          {isNineBand ? '9-Band DSP Equalizer' : '6-Band DSP Equalizer'}
         </h2>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           {ble.custom_eq.name && isCustomActive && (
@@ -149,7 +158,7 @@ export function EqualizerCard({
             <RotateCcw size={13} />
             Flatten 0 dB
           </button>
-          {!isM90 && (
+          {!isNineBand && (
             <button
               className="btn"
               onClick={() => setShowAdvanced((s) => !s)}
@@ -227,7 +236,7 @@ export function EqualizerCard({
       </div>
 
       {/* Band Faders */}
-      <div className={`eq-bands-grid ${isM90 ? 'nine-band' : ''}`}>
+      <div className={`eq-bands-grid ${isNineBand ? 'nine-band' : ''}`}>
         {draftBands.map((band) => (
           <div key={band.index} className="eq-band-col">
             <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: band.gain_db === 0 ? 'var(--text-secondary)' : 'var(--accent-amber)' }}>
@@ -249,7 +258,7 @@ export function EqualizerCard({
             <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
               {formatFreq(band.freq)}
             </span>
-            {!isM90 && showAdvanced && (
+            {!isNineBand && showAdvanced && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%' }}>
                 <input
                   type="number"
@@ -272,7 +281,7 @@ export function EqualizerCard({
                   }
                   title="Center Frequency (Hz)"
                 />
-                {!isM90 && (
+                {!isNineBand && (
                   <input
                     type="number"
                     className="text-input mono"
@@ -301,7 +310,7 @@ export function EqualizerCard({
         ))}
       </div>
 
-      {showAdvanced && !isM90 && (
+      {showAdvanced && !isNineBand && (
         <div
           style={{
             fontSize: 11.5,

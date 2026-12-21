@@ -40,13 +40,15 @@ export function VolumeCard({
   }, [usb.volume_percent])
 
   const disabled = !ble.connected
+  // The MR3 has no USB input, so there is no USB-C audio endpoint to manage.
+  const isMr3 = ble.model === 'mr3'
 
   return (
     <section className="card">
       <div className="card-header">
         <h2 className="card-title">
           <Volume2 size={15} style={{ color: 'var(--accent-amber)' }} />
-          Hardware Gain &amp; USB-C Audio
+          {isMr3 ? 'Hardware Gain' : 'Hardware Gain & USB-C Audio'}
         </h2>
         <span className="badge mono">0 – {ble.max_volume} STEPS</span>
       </div>
@@ -139,62 +141,66 @@ export function VolumeCard({
         onKeyUp={() => onSetVolume(draftVol)}
       />
 
-      {/* USB-C Bridge Panel */}
+      {/* USB-C bridge panel (on the MR3 it only holds the volume-key binding) */}
       <div className="usb-subpanel">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
-            <Usb size={14} style={{ color: 'var(--accent-cyan)' }} />
-            <span>OS USB-C Audio Endpoint</span>
-            {usb.usb_vid_pid && (
-              <span className="badge mono">{usb.usb_vid_pid}</span>
-            )}
-          </div>
-          {usb.connected ? (
-            <span className="badge ok">{usb.is_default ? 'Default Output' : 'Active'}</span>
-          ) : (
-            <span className="badge">Not Detected</span>
-          )}
-        </div>
-
-        {usb.connected ? (
+        {!isMr3 && (
           <>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-              <button
-                className="btn btn-icon"
-                onClick={() => onSetUsbMute(!(usb.muted ?? false))}
-                title="Toggle Windows USB Mute"
-              >
-                {usb.muted ? <VolumeX size={14} style={{ color: 'var(--accent-rose)' }} /> : <Volume2 size={14} style={{ color: 'var(--accent-cyan)' }} />}
-              </button>
-              <input
-                type="range"
-                className="studio-slider cyan"
-                style={{ flex: '1 1 130px', minWidth: 110 }}
-                min={0}
-                max={100}
-                value={draftUsbVol}
-                onChange={(e) => setDraftUsbVol(Number(e.target.value))}
-                onMouseUp={() => onSetUsbVolume(draftUsbVol)}
-                onTouchEnd={() => onSetUsbVolume(draftUsbVol)}
-              />
-              <span className="mono" style={{ width: 42, textAlign: 'right', fontSize: 12.5 }}>
-                {draftUsbVol}%
-              </span>
-              <button
-                className="btn btn-cyan"
-                onClick={onLockBitPerfect}
-                title="Set OS USB output to 100% and unmuted while controlling loudness on the speaker hardware amp"
-              >
-                <Lock size={13} />
-                100% Bit-Perfect
-              </button>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600 }}>
+                <Usb size={14} style={{ color: 'var(--accent-cyan)' }} />
+                <span>OS USB-C Audio Endpoint</span>
+                {usb.usb_vid_pid && (
+                  <span className="badge mono">{usb.usb_vid_pid}</span>
+                )}
+              </div>
+              {usb.connected ? (
+                <span className="badge ok">{usb.is_default ? 'Default Output' : 'Active'}</span>
+              ) : (
+                <span className="badge">Not Detected</span>
+              )}
             </div>
+
+            {usb.connected ? (
+              <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                  <button
+                    className="btn btn-icon"
+                    onClick={() => onSetUsbMute(!(usb.muted ?? false))}
+                    title="Toggle Windows USB Mute"
+                  >
+                    {usb.muted ? <VolumeX size={14} style={{ color: 'var(--accent-rose)' }} /> : <Volume2 size={14} style={{ color: 'var(--accent-cyan)' }} />}
+                  </button>
+                  <input
+                    type="range"
+                    className="studio-slider cyan"
+                    style={{ flex: '1 1 130px', minWidth: 110 }}
+                    min={0}
+                    max={100}
+                    value={draftUsbVol}
+                    onChange={(e) => setDraftUsbVol(Number(e.target.value))}
+                    onMouseUp={() => onSetUsbVolume(draftUsbVol)}
+                    onTouchEnd={() => onSetUsbVolume(draftUsbVol)}
+                  />
+                  <span className="mono" style={{ width: 42, textAlign: 'right', fontSize: 12.5 }}>
+                    {draftUsbVol}%
+                  </span>
+                  <button
+                    className="btn btn-cyan"
+                    onClick={onLockBitPerfect}
+                    title="Set OS USB output to 100% and unmuted while controlling loudness on the speaker hardware amp"
+                  >
+                    <Lock size={13} />
+                    100% Bit-Perfect
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Plug the speaker in via USB-C and switch input to USB-C to manage the OS
+                USB mixer alongside BLE hardware volume.
+              </div>
+            )}
           </>
-        ) : (
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            Plug the speaker in via USB-C and switch input to USB-C to manage the OS
-            USB mixer alongside BLE hardware volume.
-          </div>
         )}
 
         <div
@@ -204,8 +210,8 @@ export function VolumeCard({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 8,
-            paddingTop: 6,
-            borderTop: '1px solid var(--border-subtle)',
+            paddingTop: isMr3 ? 0 : 6,
+            borderTop: isMr3 ? 'none' : '1px solid var(--border-subtle)',
           }}
         >
           <label

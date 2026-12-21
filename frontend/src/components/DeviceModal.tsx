@@ -74,7 +74,7 @@ export function DeviceModal({
         <div className="card-header">
           <h2 className="card-title">
             <Bluetooth size={16} style={{ color: 'var(--accent-amber)' }} />
-            Connect Edifier M60 / M90 (BLE)
+            Connect Edifier M60 / M90 / MR3 (BLE)
           </h2>
           <button className="btn btn-icon" onClick={onClose} aria-label="Close">
             <X size={16} />
@@ -88,7 +88,7 @@ export function DeviceModal({
             icon={<Info size={15} />}
             message={
               <span style={{ fontSize: 12 }}>
-                <strong>Connection tips:</strong> Edifier M60 and M90 speakers allow only{' '}
+                <strong>Connection tips:</strong> Edifier M60, M90 and MR3 speakers allow only{' '}
                 <strong>one BLE connection at a time</strong> — close the EDIFIER
                 ConneX phone app first. If the speaker isn&apos;t advertising while
                 idle, wake it by playing audio or toggling Bluetooth/power.

@@ -24,6 +24,12 @@ from .protocol import (
     M90_CONNEX_ADVERTISING_SERVICE_UUID,
     M90_GATT_SERVICE_UUID,
     M90_INPUT_GROUP,
+    MODEL_MR3,
+    MR3_CALIBRATION_LEN,
+    MR3_CONNEX_ADVERTISING_SERVICE_UUID,
+    MR3_CUSTOM_EQ_FORMAT,
+    MR3_GATT_SERVICE_UUID,
+    MR3_INPUT_GROUP,
     MAX_VOLUME,
     MODEL_M60,
     MODEL_M90,
@@ -37,6 +43,8 @@ from .protocol import (
     LdacMode,
     M90EqPreset,
     M90InputSource,
+    MR3Calibration,
+    MR3EqPreset,
     Opcode,
     PlaybackAction,
     ProtocolError,
@@ -116,6 +124,7 @@ from .protocol import (
     max_volume_for_model,
     normalize_model,
     parse_frame,
+    uses_nine_band_eq,
 )
 from .simulator import SimulatedM60Device
 
@@ -162,6 +171,7 @@ class SpeakerState:
     custom_eq: CustomEqState = field(
         default_factory=lambda: CustomEqState(bands=default_custom_eq_bands())
     )
+    eq_calibration: bytes = b""  # MR3: raw room-compensation bytes, echoed back with mode writes
     ldac_mode: str = "disabled"
     prompt_tone: bool = True
     smart_light_timer: str = "10s"
@@ -182,6 +192,11 @@ class SpeakerState:
     notice: str | None = None
     last_error: str | None = None
 
+    def _calibration_dict(self) -> dict[str, Any] | None:
+        if self.model != MODEL_MR3 or len(self.eq_calibration) != MR3_CALIBRATION_LEN:
+            return None
+        return MR3Calibration.from_bytes(self.eq_calibration).to_dict()
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "connected": self.connected,
@@ -199,6 +214,7 @@ class SpeakerState:
             "max_volume": self.max_volume,
             "eq_preset": self.eq_preset,
             "custom_eq": self.custom_eq.to_dict(),
+            "eq_calibration": self._calibration_dict(),
             "ldac_mode": self.ldac_mode,
             "prompt_tone": self.prompt_tone,
             "smart_light_timer": self.smart_light_timer,
@@ -294,7 +310,7 @@ class M60Controller:
     async def scan(
         self, timeout: float = 6.0, show_all: bool = False
     ) -> list[dict[str, Any]]:
-        """Scan for Edifier M60 / M90 BLE peripherals."""
+        """Scan for Edifier M60 / M90 / MR3 BLE peripherals."""
         discovered = await BleakScanner.discover(timeout=timeout, return_adv=True)
         results: list[dict[str, Any]] = []
         for address, pair in discovered.items():
@@ -312,11 +328,18 @@ class M60Controller:
                 or M60_CONNEX_ADVERTISING_SERVICE_UUID in uuids
                 or M60_GATT_SERVICE_UUID in uuids
             )
-            is_edifier = "edifier" in low_name or is_m60 or is_m90
+            is_mr3 = (
+                "mr3" in low_name
+                or MR3_CONNEX_ADVERTISING_SERVICE_UUID in uuids
+                or MR3_GATT_SERVICE_UUID in uuids
+            )
+            is_edifier = "edifier" in low_name or is_m60 or is_m90 or is_mr3
             if not show_all and not is_edifier:
                 continue
             detected_model = (
-                MODEL_M90 if is_m90 else (MODEL_M60 if is_m60 else None)
+                MODEL_M90
+                if is_m90
+                else (MODEL_MR3 if is_mr3 else (MODEL_M60 if is_m60 else None))
             )
             mfr_map = adv.manufacturer_data or {}
             mfr_bytes = mfr_map.get(EDIFIER_MFR_COMPANY_ID)
@@ -353,7 +376,9 @@ class M60Controller:
                 max_volume=max_volume_for_model(m),
                 eq_preset="classic" if m == MODEL_M90 else "music",
                 custom_eq=CustomEqState(
-                    format_byte=0x10 if m == MODEL_M90 else 0x03,
+                    format_byte={MODEL_M90: 0x10, MODEL_MR3: MR3_CUSTOM_EQ_FORMAT}.get(
+                        m, 0x03
+                    ),
                     bands=default_custom_eq_bands(m),
                 ),
                 notice=f"Demo Mode active — interacting with an in-memory Edifier {m.upper()} emulator.",
@@ -403,16 +428,19 @@ class M60Controller:
                 services = cli.services
                 m90_service = services.get_service(M90_GATT_SERVICE_UUID)
                 m60_service = services.get_service(M60_GATT_SERVICE_UUID)
+                mr3_service = services.get_service(MR3_GATT_SERVICE_UUID)
+                if mr3_service is not None:
+                    return cli, mr3_service, MODEL_MR3
                 if m90_service is not None:
                     return cli, m90_service, MODEL_M90
                 if m60_service is not None:
                     return cli, m60_service, MODEL_M60
                 await cli.disconnect()
                 raise RuntimeError(
-                    "Connected to device, but neither Edifier M60 (4809f601-...) "
-                    "nor Edifier M90 (48094503-...) GATT service was exposed. Close the "
-                    "EDIFIER ConneX phone app (only 1 BLE connection is allowed) or wake "
-                    "the speaker by playing audio."
+                    "Connected to device, but none of the Edifier M60 (4809f601-...), "
+                    "M90 (48094503-...) or MR3 (4809f301-...) GATT services was exposed. "
+                    "Close the EDIFIER ConneX phone app (only 1 BLE connection is allowed) "
+                    "or wake the speaker by playing audio."
                 )
             except Exception:
                 try:
@@ -448,8 +476,10 @@ class M60Controller:
                             for u in (
                                 M60_CONNEX_ADVERTISING_SERVICE_UUID,
                                 M90_CONNEX_ADVERTISING_SERVICE_UUID,
+                                MR3_CONNEX_ADVERTISING_SERVICE_UUID,
                                 M60_GATT_SERVICE_UUID,
                                 M90_GATT_SERVICE_UUID,
+                                MR3_GATT_SERVICE_UUID,
                             )
                         ):
                             score += 100
@@ -482,14 +512,17 @@ class M60Controller:
             self.state.demo_mode = False
             self.state.model = detected_model
             self.state.max_volume = max_volume_for_model(detected_model)
-            self.state.device_name = (
-                "EDIFIER M90" if detected_model == MODEL_M90 else "EDIFIER M60"
-            )
+            self.state.device_name = {
+                MODEL_M90: "EDIFIER M90",
+                MODEL_MR3: "EDIFIER MR3",
+            }.get(detected_model, "EDIFIER M60")
             self.state.eq_preset = (
                 "classic" if detected_model == MODEL_M90 else "music"
             )
             self.state.custom_eq = CustomEqState(
-                format_byte=0x10 if detected_model == MODEL_M90 else 0x03,
+                format_byte={MODEL_M90: 0x10, MODEL_MR3: MR3_CUSTOM_EQ_FORMAT}.get(
+                    detected_model, 0x03
+                ),
                 bands=default_custom_eq_bands(detected_model),
             )
             self.state.last_error = None
@@ -688,7 +721,7 @@ class M60Controller:
             elif (
                 op in (Opcode.QUERY_INPUT, Opcode.SET_INPUT)
                 and len(p) >= 2
-                and p[0] in (M60_INPUT_GROUP, M90_INPUT_GROUP)
+                and p[0] in (M60_INPUT_GROUP, M90_INPUT_GROUP, MR3_INPUT_GROUP)
             ):
                 self.state.input_source = decode_input(p, self.state.model).label
             elif op in (Opcode.QUERY_VOLUME, Opcode.SET_VOLUME):
@@ -700,6 +733,8 @@ class M60Controller:
                     self.state.volume = int(p[0])
             elif op == Opcode.QUERY_EQ_PRESET and p:
                 self.state.eq_preset = decode_eq_preset(p, self.state.model).label
+                if self.state.model == MODEL_MR3 and len(p) > MR3_CALIBRATION_LEN:
+                    self.state.eq_calibration = bytes(p[1 : 1 + MR3_CALIBRATION_LEN])
             elif op == Opcode.SET_EQ_PRESET and unsolicited and len(p) == 1:
                 try:
                     self.state.eq_preset = decode_eq_preset(p, self.state.model).label
@@ -863,7 +898,7 @@ class M60Controller:
                     cmd_query_pairing_record(),
                 ]
             )
-        else:
+        elif self.state.model == MODEL_M60:
             queries.extend(
                 [
                     cmd_query_ldac(),
@@ -876,7 +911,7 @@ class M60Controller:
             except Exception as exc:
                 logger.warning("Query failed (%s): %s", q.hex(" ").upper(), exc)
         # Check D8 capability bitmap for optional M60/shared features not covered by model default.
-        if self.state.model != MODEL_M90 and isinstance(self.state.capabilities, dict):
+        if self.state.model == MODEL_M60 and isinstance(self.state.capabilities, dict):
             caps = self.state.capabilities
             extra: list[bytes] = []
             if caps.get("channel_setting"):
@@ -920,7 +955,7 @@ class M60Controller:
                         cmd_query_timed_off(),
                     ]
                 )
-            else:
+            elif self.state.model == MODEL_M60:
                 queries.append(cmd_query_smart_light())
         self._poll_cycle += 1
 
@@ -962,6 +997,10 @@ class M60Controller:
         return await self.set_volume(self.state.volume + delta)
 
     async def set_input(self, source: str) -> dict[str, Any]:
+        if self.state.model == MODEL_MR3:
+            raise ValueError(
+                "Input switching is not supported on Edifier MR3 yet: only Bluetooth is verified."
+            )
         src = (
             M90InputSource.from_str(source)
             if self.state.model == MODEL_M90
@@ -1012,13 +1051,19 @@ class M60Controller:
         return self.state.to_dict()
 
     async def set_eq_preset(self, preset: str) -> dict[str, Any]:
-        if self.state.model == MODEL_M90:
-            eq: EqPreset | M90EqPreset = M90EqPreset.from_str(preset)
+        if self.state.model == MODEL_MR3:
+            eq: EqPreset | M90EqPreset | MR3EqPreset = MR3EqPreset.from_str(preset)
+            is_custom = eq == MR3EqPreset.CUSTOM
+        elif self.state.model == MODEL_M90:
+            eq = M90EqPreset.from_str(preset)
             is_custom = eq == M90EqPreset.CUSTOM
         else:
             eq = EqPreset.from_str(preset)
             is_custom = eq == EqPreset.CUSTOMIZED
-        await self._send_frame(cmd_set_eq_preset(eq), expect_reply=True)
+        await self._send_frame(
+            cmd_set_eq_preset(eq, await self._eq_calibration_for_write()),
+            expect_reply=True,
+        )
         self.state.eq_preset = eq.label
         await self._send_frame(cmd_query_eq_preset(), expect_reply=True)
         if is_custom:
@@ -1026,12 +1071,70 @@ class M60Controller:
         await self._emit_state()
         return self.state.to_dict()
 
-    async def _ensure_customized_preset(self) -> None:
-        target = (
-            M90EqPreset.CUSTOM if self.state.model == MODEL_M90 else EqPreset.CUSTOMIZED
+    async def _read_mr3_eq(self) -> tuple[int, bytes]:
+        """Ask the MR3 for its EQ mode byte and calibration bytes right now (never a stale copy)."""
+        reply = await self._send_frame(cmd_query_eq_preset(), expect_reply=True)
+        payload = reply.payload if reply else b""
+        if len(payload) != 1 + MR3_CALIBRATION_LEN:
+            raise RuntimeError(
+                "Could not read the MR3's EQ mode and calibration, so nothing was written."
+            )
+        return payload[0], bytes(payload[1:])
+
+    async def _eq_calibration_for_write(self) -> bytes:
+        """Calibration bytes an EQ mode write must echo (MR3 only; see MR3Calibration)."""
+        if self.state.model != MODEL_MR3:
+            return b""
+        _mode, calibration = await self._read_mr3_eq()
+        # Echo the speaker's own values, never its reset flag.
+        return MR3Calibration.from_bytes(calibration).updated().to_bytes()
+
+    async def set_eq_calibration(
+        self,
+        *,
+        low_cutoff_hz: int | None = None,
+        slope_db: int | None = None,
+        acoustic_space_db: int | None = None,
+        desktop_control: bool | None = None,
+        reset_low_cutoff: bool = False,
+    ) -> dict[str, Any]:
+        """MR3 Acoustic Tuning: re-send the current EQ mode with new room-compensation bytes."""
+        if self.state.model != MODEL_MR3:
+            raise ValueError("Acoustic tuning is only available on Edifier MR3.")
+        mode_byte, calibration = await self._read_mr3_eq()
+        try:
+            mode = MR3EqPreset(mode_byte)
+        except ValueError:
+            raise RuntimeError(
+                f"The speaker reports EQ mode {mode_byte}, which this app doesn't know, "
+                "so Acoustic Tuning was left unchanged."
+            ) from None
+        updated = MR3Calibration.from_bytes(calibration).updated(
+            low_cutoff_hz=low_cutoff_hz,
+            slope_db=slope_db,
+            acoustic_space_db=acoustic_space_db,
+            desktop_control=desktop_control,
+            reset_low_cutoff=reset_low_cutoff,
         )
+        await self._send_frame(
+            cmd_set_eq_preset(mode, updated.to_bytes()), expect_reply=True
+        )
+        await self._send_frame(cmd_query_eq_preset(), expect_reply=True)
+        await self._emit_state()
+        return self.state.to_dict()
+
+    async def _ensure_customized_preset(self) -> None:
+        if self.state.model == MODEL_MR3:
+            target: EqPreset | M90EqPreset | MR3EqPreset = MR3EqPreset.CUSTOM
+        elif self.state.model == MODEL_M90:
+            target = M90EqPreset.CUSTOM
+        else:
+            target = EqPreset.CUSTOMIZED
         if self.state.eq_preset != target.label:
-            await self._send_frame(cmd_set_eq_preset(target), expect_reply=True)
+            await self._send_frame(
+                cmd_set_eq_preset(target, await self._eq_calibration_for_write()),
+                expect_reply=True,
+            )
             self.state.eq_preset = target.label
 
     async def set_custom_eq_band(
@@ -1041,7 +1144,7 @@ class M60Controller:
         freq: int | None = None,
         q_raw: int | None = None,
     ) -> dict[str, Any]:
-        max_idx = 8 if self.state.model == MODEL_M90 else 5
+        max_idx = 8 if uses_nine_band_eq(self.state.model) else 5
         if not 0 <= index <= max_idx:
             raise ValueError(
                 f"{self.state.model.upper()} custom EQ supports band indices 0..{max_idx}"
@@ -1050,6 +1153,8 @@ class M60Controller:
         if not self.state.custom_eq.bands or len(self.state.custom_eq.bands) <= max_idx:
             self.state.custom_eq.bands = default_custom_eq_bands(self.state.model)
         current = self.state.custom_eq.bands[index]
+        if self.state.model == MODEL_MR3:
+            freq = None  # MR3 band centres are fixed
         updated = EqBand.from_db(
             index=index,
             freq=current.freq if freq is None else int(freq),
@@ -1072,7 +1177,7 @@ class M60Controller:
         bands: list[dict[str, Any]],
         name: str | None = None,
     ) -> dict[str, Any]:
-        max_idx = 8 if self.state.model == MODEL_M90 else 5
+        max_idx = 8 if uses_nine_band_eq(self.state.model) else 5
         await self._ensure_customized_preset()
         if not self.state.custom_eq.bands or len(self.state.custom_eq.bands) <= max_idx:
             self.state.custom_eq.bands = default_custom_eq_bands(self.state.model)
@@ -1083,7 +1188,7 @@ class M60Controller:
             cur = self.state.custom_eq.bands[idx]
             updated = EqBand.from_db(
                 index=idx,
-                freq=int(item.get("freq", cur.freq)),
+                freq=cur.freq if self.state.model == MODEL_MR3 else int(item.get("freq", cur.freq)),
                 gain_db=float(item["gain_db"]),
                 q_raw=int(item.get("q_raw", cur.q_raw)),
                 filter_raw=cur.filter_raw,
@@ -1093,14 +1198,21 @@ class M60Controller:
                 expect_reply=True,
             )
             self.state.custom_eq.bands[idx] = updated
-        if name is not None:
+        # The MR3's 0x43 reply carries no profile name, so there is nothing to write there.
+        if name is not None and self.state.model != MODEL_MR3:
             await self._send_frame(cmd_set_custom_eq_meta(name), expect_reply=True)
             self.state.custom_eq.name = name
         await self._send_frame(cmd_query_custom_eq(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 
+    def _refuse_on_mr3(self, feature: str) -> None:
+        """The MR3's capability report (0xD8) lacks these features, so never send their commands."""
+        if self.state.model == MODEL_MR3:
+            raise ValueError(f"{feature} is not available on Edifier MR3.")
+
     async def set_smart_light(self, timer: str, sensitivity: str) -> dict[str, Any]:
+        self._refuse_on_mr3("Smart Touch Light")
         if self.state.model == MODEL_M90:
             raise ValueError("Smart Touch Light settings apply only to Edifier M60.")
         t = SmartLightTimer.from_str(timer)
@@ -1118,6 +1230,7 @@ class M60Controller:
         return self.state.to_dict()
 
     async def set_ldac(self, mode: str) -> dict[str, Any]:
+        self._refuse_on_mr3("LDAC")
         m = LdacMode.from_str(mode)
         self.state.ldac_mode = m.label
         if self.state.model == MODEL_M90:
@@ -1194,23 +1307,28 @@ class M60Controller:
         return self.state.to_dict()
 
     async def power_off_device(self) -> dict[str, Any]:
-        if self.state.model != MODEL_M90:
-            raise ValueError("Remote BLE shutdown (0xCE) is only supported on Edifier M90.")
+        if self.state.model not in (MODEL_M90, MODEL_MR3):
+            raise ValueError(
+                "Remote BLE shutdown (0xCE) is only supported on Edifier M90 and MR3."
+            )
+        label = self.state.model.upper()
         try:
             await self._send_frame(cmd_power_off_device(), expect_reply=False)
         except Exception:
             pass
         if self.state.demo_mode:
             self.state.notice = (
-                "Sent M90 shutdown command (0xCE) to emulator. On real hardware, the speaker powers off immediately."
+                f"Sent {label} shutdown command (0xCE) to emulator. On real hardware, the speaker powers off immediately."
             )
             await self._emit_state()
             return self.state.to_dict()
         state = await self.disconnect()
-        state["notice"] = "Sent shutdown command (0xCE) to Edifier M90."
+        state["notice"] = f"Sent shutdown command (0xCE) to Edifier {label}."
         return state
 
     async def rename_device(self, name: str) -> dict[str, Any]:
+        # The MR3 reports a set-name type the ConneX app has no limit for, so its limit is unknown.
+        self._refuse_on_mr3("Renaming")
         frame = cmd_set_name(name)
         await self._send_frame(frame, expect_reply=True)
         await self._send_frame(cmd_query_name(), expect_reply=True)
@@ -1235,35 +1353,41 @@ class M60Controller:
         return self.state.to_dict()
 
     async def set_channel_master(self, side: str) -> dict[str, Any]:
+        self._refuse_on_mr3("Channel master selection")
         await self._send_frame(cmd_set_channel(side), expect_reply=True)
         await self._send_frame(cmd_query_channel(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 
     async def set_power_on_volume(self, mode: str) -> dict[str, Any]:
+        self._refuse_on_mr3("Power-on volume")
         await self._send_frame(cmd_set_power_on_volume(mode), expect_reply=True)
         await self._send_frame(cmd_query_power_on_volume(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 
     async def refresh_paired_devices(self) -> dict[str, Any]:
+        self._refuse_on_mr3("The Bluetooth pairing list")
         await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 
     async def connect_paired_device(self, mac: str) -> dict[str, Any]:
+        self._refuse_on_mr3("The Bluetooth pairing list")
         await self._send_frame(cmd_connect_paired_device(mac), expect_reply=True)
         await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 
     async def disconnect_paired_device(self, mac: str) -> dict[str, Any]:
+        self._refuse_on_mr3("The Bluetooth pairing list")
         await self._send_frame(cmd_disconnect_paired_device(mac), expect_reply=True)
         await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
         await self._emit_state()
         return self.state.to_dict()
 
     async def forget_paired_device(self, mac: str) -> dict[str, Any]:
+        self._refuse_on_mr3("The Bluetooth pairing list")
         await self._send_frame(cmd_forget_paired_device(mac), expect_reply=True)
         await self._send_frame(cmd_query_pairing_record(), expect_reply=True)
         await self._emit_state()
