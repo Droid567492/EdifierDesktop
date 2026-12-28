@@ -2,7 +2,7 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
-## [Unreleased]
+## [v2.0.0-beta.14] - 2026-12-28
 - **Edifier MR3 Support**: Auto-detects the MR3 over BLE (GATT service `4809f301-...`) with volume (`0–30`), Music / Monitor / Custom EQ modes, the 9-band custom EQ, a read-only input display, Prompt Tone, Disconnect BT Audio, Remote Shutdown, and a built-in **Demo Mode: MR3** emulator. The USB-C panel and status pill are hidden for it (the MR3 has no USB input).
 - **MR3 Acoustic Tuning**: New card for the speaker's room compensation: Low Cutoff (`20–100 Hz`, with Reset), Slope (`6–24 dB`/octave), Acoustic Space (`0` to `-4 dB`) and Desktop Control.
 - **Safer MR3 EQ Writes**: MR3 EQ mode writes always re-read and echo the six Acoustic Tuning bytes from the speaker (a bare mode byte zeroes them and the speaker buzzes until power-cycled), and are refused when they can't be read or when the mode byte is unknown. Commands for features the MR3 lacks (LDAC, Smart Light, rename, pairing list, etc.) are refused instead of being sent.

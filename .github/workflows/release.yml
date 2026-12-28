@@ -324,7 +324,7 @@ jobs:
               section = "- See the commit summary under Additional Info below."
 
           template = textwrap.dedent(f"""\
-              > **Disclaimer:** This is an unofficial community tool for Edifier M60 & M90 speakers and was built using AI assistance. It is not affiliated with Edifier and is provided as-is.
+              > **Disclaimer:** This is an unofficial community tool for Edifier speakers (M60, M90 & MR3) and was built using AI assistance. It is not affiliated with Edifier and is provided as-is.
 
               ### What's New
               __SECTION__
