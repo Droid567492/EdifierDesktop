@@ -1,6 +1,6 @@
 # Helping Add Support for Another Edifier Speaker
 
-Want **Edifier Desktop** to support your speaker model (e.g., MR3, MR4, QR65, G2000, S1000MKII, etc.)? **No programming experience is required!**
+Want **Edifier Desktop** to support your speaker model (e.g., MR4, MR5, QR65, G2000, S1000MKII, etc.)? **No programming experience is required!**
 
 Because we don't physically own every Edifier speaker, community contributions of device details, captures, and testing are what make adding new models possible. Pick whichever option matches how much time you have:
 
@@ -14,6 +14,8 @@ Even basic scan details let us see whether your speaker uses a ConneX-compatible
 2. In **Edifier Desktop**:
    - Open **Connect** and check **Show unnamed / all BLE devices** -> **Rescan**.
    - Note the advertised device name and any listed **Service UUIDs** / address.
+   - *(Tip — Diagnostics mode)* In **Edifier Desktop v2**, turn on **Diagnostics** (3-dot menu -> Diagnostics) to reveal a 1-click **Copy BLE Scan Diagnostics for GitHub** button inside both the Connect modal and the Diagnostics drawer.
+   - *(Optional, Python)* If you have Python and `bleak` installed, you can run the read-only `python tools/enumerate_gatt.py` helper to save a `gatt_dump.txt` snapshot of your speaker's GATT services and query replies.
    - *(Optional, mobile)* On Android/iOS you can also use **nRF Connect for Mobile**, tap **Scan**, and copy/screenshot the **Device Name**, **Service UUIDs**, and **Manufacturer Data** (look for company ID `0x07E0` / `2016` or similar).
 3. If your speaker also connects via **USB-C**:
    - **Windows**: Open *Device Manager* -> *Sound, video and game controllers* (or *Audio inputs and outputs*) -> speaker *Properties* -> *Details* -> *Hardware Ids* (`VID_XXXX&PID_XXXX`).

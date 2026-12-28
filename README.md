@@ -174,6 +174,7 @@ Have an idea for a new feature or ran into an issue?
 ## Contributors
 
 - **[Droid567492](https://github.com/Droid567492)** — Project creator & maintainer
+- **[JoeNavark](https://github.com/JoeNavark)** — Edifier MR3 BLE protocol reverse-engineering, Acoustic Tuning, and MR3 support
 - **Google Antigravity** — AI coding assistant (implementation, packaging, testing, and CI/CD)
 
 ## Acknowledgements & Thanks

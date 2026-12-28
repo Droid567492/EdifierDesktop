@@ -10,7 +10,8 @@ body:
       options:
         - Edifier M60
         - Edifier M90
-        - Both / General
+        - Edifier MR3
+        - All / Multiple / General
     validations:
       required: true
 

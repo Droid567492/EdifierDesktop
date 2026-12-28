@@ -288,9 +288,9 @@ class M90EqPreset(IntEnum):
 class MR3EqPreset(IntEnum):
     """MR3 sound modes: Music (green), Monitor (red), Custom (white)."""
 
-    MUSIC = 0x00  # unverified
-    MONITOR = 0x01  # unverified
-    CUSTOM = 0x02  # verified: speaker reports 0x02 while on the white (Custom) mode
+    MUSIC = 0x00  # verified: green LED (Music)
+    MONITOR = 0x01  # verified: red LED (Monitor)
+    CUSTOM = 0x02  # verified: white LED (Custom)
 
     @property
     def label(self) -> str:

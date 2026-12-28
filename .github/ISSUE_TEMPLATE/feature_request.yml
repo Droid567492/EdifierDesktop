@@ -8,9 +8,10 @@ body:
     attributes:
       label: Speaker Model
       options:
-        - Both / General (M60 & M90)
+        - All / Multiple / General
         - Edifier M60
         - Edifier M90
+        - Edifier MR3
     validations:
       required: true
 
