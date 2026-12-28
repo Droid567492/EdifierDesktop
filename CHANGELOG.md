@@ -4,6 +4,12 @@ All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 D
 
 > For native Rust + Tauri v2 (`v2.x`) prereleases (including macOS Universal support), see the [`v2-tauri`](https://github.com/Droid567492/EdifierDesktop/tree/v2-tauri) branch and [Releases](https://github.com/Droid567492/EdifierDesktop/releases).
 
+## [Unreleased]
+- **Edifier MR3 Support**: Auto-detects the MR3 over BLE (GATT service `4809f301-...`) with volume (`0–30`), Music / Monitor / Custom EQ modes, the 9-band custom EQ, a read-only input display, Prompt Tone, Disconnect BT Audio, Remote Shutdown, and a built-in **Demo Mode: MR3** emulator. The USB-C panel and status pill are hidden for it (the MR3 has no USB input).
+- **MR3 Acoustic Tuning**: New card for the speaker's room compensation: Low Cutoff (`20–100 Hz`, with Reset), Slope (`6–24 dB`/octave), Acoustic Space (`0` to `-4 dB`) and Desktop Control.
+- **Safer MR3 EQ Writes**: MR3 EQ mode writes always echo the six Acoustic Tuning bytes read from the speaker (a bare mode byte zeroes them and the speaker buzzes until power-cycled), and are refused when they can't be read. Commands for features the MR3 lacks (LDAC, Smart Light, rename, pairing list, ...) are refused instead of being sent.
+- **Shared 9-band profiles**: Saved EQ profiles are shown for any speaker with the same band layout, so M90 and MR3 can share curves.
+
 ## [v1.4.2] - 2026-12-15
 - **Auto-Reconnect on Wake**: Added a toggleable setting (default On) to automatically reconnect over BLE when the speaker wakes from standby.
 - **New M90 & M60 Hardware Controls**: Added **Master Speaker L/R Swap** (`0xBB`/`0xBC`), **Power-On Volume Memory** (`0x1B`/`0x1C`), and a **Paired Bluetooth Devices** manager (`0xAD`–`0xB0`, refresh/connect/disconnect/forget) driven by the speaker's `D8` capability bitmap, plus Demo Mode support.

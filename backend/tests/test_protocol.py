@@ -9,6 +9,8 @@ from backend.protocol import (
     M90_DEFAULT_BAND_FREQS,
     M90_MAX_VOLUME,
     MODEL_M90,
+    MODEL_MR3,
+    MR3_MAX_VOLUME,
     EqBand,
     EqPreset,
     FrameReassembler,
@@ -16,6 +18,8 @@ from backend.protocol import (
     LdacMode,
     M90EqPreset,
     M90InputSource,
+    MR3Calibration,
+    MR3EqPreset,
     Opcode,
     PlaybackAction,
     ProtocolError,
@@ -77,6 +81,8 @@ from backend.protocol import (
     decode_sub_out,
     decode_timed_off,
     decode_volume,
+    max_volume_for_model,
+    normalize_model,
     parse_frame,
 )
 
@@ -321,3 +327,127 @@ def test_m90_exact_vectors_and_ed_magic() -> None:
     assert frames[0].direction == HEADER_SETTER_ALT_ACK
     assert frames[1].magic == HEADER_MAGIC_ED
     assert decode_sub_out(frames[1].payload) == SubOutLevel.MEDIUM
+
+
+# --- MR3 (replies captured from real hardware via tools/enumerate_gatt.py) ---
+def mr3_payload(hexstr: str) -> bytes:
+    return parse_frame(hx(hexstr)).payload
+
+
+def test_mr3_model_normalization_and_max_volume() -> None:
+    assert normalize_model("MR3") == MODEL_MR3
+    assert normalize_model("Edifier MR3") == MODEL_MR3
+    assert max_volume_for_model("mr3") == MR3_MAX_VOLUME == 30
+
+
+def test_mr3_captured_replies_decode() -> None:
+    assert decode_name(mr3_payload("BB EC C9 00 0B 45 44 49 46 49 45 52 20 4D 52 33 65")) == "EDIFIER MR3"
+    assert decode_classic_mac(mr3_payload("BB EC C8 00 06 A4 77 58 30 12 34 5E")) == "A4:77:58:30:12:34"
+    assert decode_volume(mr3_payload("BB EC 66 00 02 1E 0E 3B")) == (30, 14)  # (max, current)
+    assert decode_input(mr3_payload("BB EC 61 00 02 04 01 0F"), "mr3") == InputSource.BLUETOOTH
+    assert decode_prompt_tone(mr3_payload("BB EC 86 00 02 02 01 32")) is True
+
+
+def test_mr3_capabilities_enable_only_what_the_speaker_has() -> None:
+    caps = decode_capabilities(
+        mr3_payload(
+            "BB EC D8 00 1A 00 00 01 05 01 01 01 00 00 00 01 01 0A 1E 01 00 00 20 00 02 04 20 00 10 00 04 27"
+        )
+    )
+    assert caps["a2dp_disconnect"] is True
+    assert caps["power_off"] is True
+    for missing in (
+        "timed_power_off",
+        "multipoint",
+        "smart_light",
+        "pairing_record",
+        "power_saving",
+        "channel_setting",
+        "power_on_volume_memory",
+        "sub_out",
+    ):
+        assert caps[missing] is False, missing
+
+
+def test_mr3_set_input_uses_mr3_group() -> None:
+    assert parse_frame(cmd_set_input(InputSource.BLUETOOTH, model="mr3")).payload[0] == 0x04
+
+
+def test_mr3_custom_eq_readback_decodes_nine_bands() -> None:
+    state = decode_custom_eq(
+        mr3_payload(
+            "BB EC 43 00 27 0C 09 00 00 00 3E 0C 01 00 7D 06 02 00 FA 06 03 01 F4 06 "
+            "04 03 E8 06 05 07 D0 06 06 0F A0 06 07 1F 40 06 08 3E 80 06 BE"
+        )
+    )
+    assert [b.freq for b in state.bands] == [62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+    assert [b.gain_db for b in state.bands] == [3.0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+
+def test_mr3_band_write_record_is_five_bytes() -> None:
+    frame = cmd_set_custom_eq_band(EqBand.from_db(0, 62, 3.0), model="mr3")
+    assert parse_frame(frame).payload == hx("00 00 00 3E 0C")
+
+
+def test_mr3_eq_mode_write_carries_calibration_bytes() -> None:
+    calibration = hx("01 00 23 03 00 00")
+    payload = parse_frame(cmd_set_eq_preset(MR3EqPreset.CUSTOM, calibration)).payload
+    assert payload == hx("02 01 00 23 03 00 00")
+    assert decode_eq_preset(payload, "mr3") == MR3EqPreset.CUSTOM
+
+
+def test_mr3_eq_mode_write_without_calibration_is_refused() -> None:
+    # A bare mode byte zeroes the calibration and leaves the speaker buzzing.
+    with pytest.raises(ProtocolError):
+        cmd_set_eq_preset(MR3EqPreset.MONITOR)
+    with pytest.raises(ProtocolError):
+        cmd_set_eq_preset(EqPreset.MUSIC, hx("01 00 23 03 00 00"))
+
+
+def test_mr3_calibration_decodes_captured_reply() -> None:
+    # Payload as read from the speaker: [mode, group, flag, cutoff Hz, slope step, space, desktop]
+    reply = parse_frame(
+        build_frame(Opcode.QUERY_EQ_PRESET, hx("01 01 00 23 03 00 00"), HEADER_SPEAKER_REPLY)
+    ).payload
+    assert decode_eq_preset(reply, "mr3") == MR3EqPreset.MONITOR
+    calibration = MR3Calibration.from_bytes(reply[1:7])
+    assert calibration.to_dict() == {
+        "low_cutoff_hz": 35,
+        "low_cutoff_min_hz": 20,
+        "low_cutoff_max_hz": 100,
+        "low_cutoff_step_hz": 5,
+        "slope_db": 24,
+        "acoustic_space_db": 0,
+        "desktop_control": False,
+    }
+    assert calibration.to_bytes() == reply[1:7]
+
+
+def test_mr3_calibration_updates_one_field_at_a_time() -> None:
+    base = MR3Calibration.from_bytes(hx("01 00 23 03 00 00"))
+    assert base.updated(low_cutoff_hz=50).to_bytes() == hx("01 00 32 03 00 00")
+    assert base.updated(slope_db=6).to_bytes() == hx("01 00 23 00 00 00")
+    assert base.updated(acoustic_space_db=-4).to_bytes() == hx("01 00 23 03 04 00")
+    assert base.updated(desktop_control=True).to_bytes() == hx("01 00 23 03 00 01")
+    assert base.updated(reset_low_cutoff=True).to_bytes() == hx("01 01 23 03 00 00")
+
+
+def test_mr3_calibration_rejects_values_the_app_cannot_send() -> None:
+    base = MR3Calibration.from_bytes(hx("01 00 23 03 00 00"))
+    for bad in (
+        {"low_cutoff_hz": 0},
+        {"low_cutoff_hz": 19},
+        {"low_cutoff_hz": 22},  # not on the 5 Hz grid
+        {"low_cutoff_hz": 105},
+        {"slope_db": 7},
+        {"acoustic_space_db": 1},
+        {"acoustic_space_db": -5},
+    ):
+        with pytest.raises(ValueError):
+            base.updated(**bad)
+
+
+def test_mr3_calibration_never_echoes_a_zero_cutoff_or_a_stray_reset() -> None:
+    # The app swaps a 0 Hz cutoff for the minimum before writing; a leftover reset flag is cleared.
+    odd = MR3Calibration.from_bytes(hx("01 01 00 03 00 00"))
+    assert odd.updated().to_bytes() == hx("01 00 14 03 00 00")

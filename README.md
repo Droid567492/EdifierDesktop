@@ -1,8 +1,8 @@
 # Edifier Desktop
 
-> **AI Disclaimer:** This project was built using AI assistance. It is an unofficial community tool for the **Edifier M60** and **Edifier M90** speakers, is not affiliated with or endorsed by Edifier, and is provided as-is without warranty.
+> **AI Disclaimer:** This project was built using AI assistance. It is an unofficial community tool for the **Edifier M60**, **Edifier M90** and **Edifier MR3** speakers, is not affiliated with or endorsed by Edifier, and is provided as-is without warranty.
 
-A cross-platform (**Windows & Linux**) unofficial desktop alternative to **EDIFIER ConneX** to control your **Edifier M60** and **Edifier M90** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
+A cross-platform (**Windows & Linux**) unofficial desktop alternative to **EDIFIER ConneX** to control your **Edifier M60**, **Edifier M90** and **Edifier MR3** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
 
 ## Screenshots
 
@@ -18,6 +18,9 @@ A cross-platform (**Windows & Linux**) unofficial desktop alternative to **EDIFI
 | :--- | :--- | :--- | :--- |
 | **Edifier M60** | BLE Control + USB-C Audio | Volume (`0–16`), Inputs (Bluetooth / USB-C / AUX), EQ presets & 6-band custom EQ, Smart Light, LDAC, Prompt Tone, AVRCP Playback, Paired BT Devices, L/R Swap, Power-on Volume | BLE Adv `0000f600-...` / Svc `4809f601-...`, USB `2D99:A094` |
 | **Edifier M90** | BLE Control + USB-C Audio | Volume (`0–50`), Inputs (Bluetooth / USB-C / HDMI ARC / Optical / AUX), EQ presets & 9-band custom EQ, Sub Out, Multipoint, Auto Power-Save, Timed Power-Off, Remote Shutdown, LDAC, Prompt Tone, AVRCP Playback, Paired BT Devices | BLE Adv `00004503-...` / Svc `48094503-...`, USB `2D99:A137` |
+| **Edifier MR3** | BLE Control (audio streams over classic Bluetooth) | Volume (`0–30`), EQ modes (Music / Monitor / Custom) & 9-band custom EQ, Acoustic Tuning (Low Cutoff, Slope, Acoustic Space, Desktop Control), Prompt Tone, Disconnect BT Audio, Remote Shutdown | BLE Adv `0000f300-...` / Svc `4809f301-...` |
+
+> **MR3 status:** volume, the 9-band custom EQ table (write and read-back), EQ mode switching (Music = 0, Monitor = 1, Custom = 2; the speaker's LED colour follows the switch), Acoustic Tuning writes (cutoff, space, desktop control, slope) and Prompt Tone were tested on a real speaker. Not yet confirmed on hardware: that EQ band edits are audible, Reset Low Cutoff, Disconnect BT Audio, Remote Shutdown and the previous / play / pause / next buttons. They follow the official ConneX app's protocol — see [`docs/MR3_NOTES.md`](docs/MR3_NOTES.md).
 
 ### Requesting Support for Another Device
 
@@ -27,29 +30,33 @@ Because we don't physically own every speaker model, **if you are willing to hel
 
 ## Features
 
-- **Full Edifier M60 & M90 BLE Control Protocol** (auto-detected via GATT service UUID `4809f601-...` for M60 or `48094503-...` for M90):
-  - **Hardware Volume**: `0–16` on M60 / `0–50` on M90 with step meter, mute toggle, fine slider, and automatic live sync when changed physically on the speaker
+- **Full Edifier M60, M90 & MR3 BLE Control Protocol** (auto-detected via GATT service UUID `4809f601-...` for M60, `48094503-...` for M90 or `4809f301-...` for MR3):
+  - **Hardware Volume**: `0–16` on M60 / `0–50` on M90 / `0–30` on MR3 with step meter, mute toggle, fine slider, and automatic live sync when changed physically on the speaker
   - **Input Source Switching**:
     - **M60** (group `0x0F`): Bluetooth, USB-C, and AUX
     - **M90** (group `0x1D`): Bluetooth, USB-C, HDMI (ARC), Optical, and AUX
+    - **MR3**: shows the current input only — the speaker doesn't report input switching over BLE
   - **AVRCP Media Playback**: Play, Pause, Next, Previous
   - **EQ Presets**:
     - **M60**: Music, Monitor, Game, Movie, Customized
     - **M90**: Classic, Monitor, Dynamic, Custom
+    - **MR3**: Music, Monitor, Custom (`0xD5` / `0xC4`; the write always carries the speaker's Acoustic Tuning bytes)
   - **Custom Parametric / Graphic EQ (`0x43` / `0x44` / `0x47`)**:
     - **M60**: Live SVG curve + **6 band faders** (`62 Hz`, `250 Hz`, `1 kHz`, `4 kHz`, `8 kHz`, `16 kHz`, `-3.0 dB` to `+3.0 dB` in `0.5 dB` steps), optional Frequency & Q editing
     - **M90**: Live SVG curve + **9 band faders** (`62 Hz`, `125 Hz`, `250 Hz`, `500 Hz`, `1 kHz`, `2 kHz`, `4 kHz`, `8 kHz`, `16 kHz`, `-3.0 dB` to `+3.0 dB` in `0.5 dB` steps)
-    - **Local Saved Profiles**: Built-in starter profiles + custom saved curves stored per speaker model
+    - **MR3**: Same 9 faders as the M90 with fixed centre frequencies (5-byte `0x44` records, `0x43` format `0x0C`)
+    - **Local Saved Profiles**: Built-in starter profiles + custom saved curves, shared between speakers with the same band layout
+  - **MR3 Acoustic Tuning (`0xD5` / `0xC4`)**: Low Cutoff (`20–100 Hz`) with Reset, Slope (`6 / 12 / 18 / 24 dB` per octave), Acoustic Space (`0` to `-4 dB`), and Desktop Control (On / Off)
   - **M60 Smart Light (`0x84` / `0x85`)**: Backlight timer (`5s`, `10s`, `20s`, `Always On`) and proximity sensitivity (`High`, `General`, `Low`)
   - **M90 Hardware Extras**:
     - **Subwoofer Output (`AA ED 13` / `AA ED 14`)**: Low / Medium / High
     - **Bluetooth Multipoint (`0x7C` / `0x7D`)**: On / Off
     - **Auto Power-Save Mode (`0xB1` / `0xB2`)**: On / Off
     - **Timed Power-Off (`0xD1` / `0xD2` / `0xD3`)**: Off, `15m`, `30m`, `60m`, `90m`
-    - **Remote Shutdown (`0xCE`)**: Power off the M90 over BLE
+    - **Remote Shutdown (`0xCE`)**: Power off the M90 (and MR3) over BLE
   - **Bluetooth Prompt Tone (`0x86` / `0x87`)**: On / Off
   - **LDAC Codec Preference**: M60 (`0x48` / `0x49`) & M90 (`0x91` / `0x92`) — Off, 44.1/48 kHz, 96 kHz
-  - **Device Management**: Read firmware, Classic BT MAC, capabilities (`0xD8`), rename speaker (`0xCA`, max 35 UTF-8 bytes), disconnect BT audio (`0xCD`, M60), and two built-in emulators (**Demo Mode: M60** / **Demo Mode: M90**)
+  - **Device Management**: Read firmware, Classic BT MAC, capabilities (`0xD8`), rename speaker (`0xCA`, max 35 UTF-8 bytes, M60 / M90), disconnect BT audio (`0xCD`, M60 / MR3), and three built-in emulators (**Demo Mode: M60** / **M90** / **MR3**)
 - **USB-C Audio Integration (Windows & Linux)**:
   - **Windows**: Automatically detects active `EDIFIER M60` / `EDIFIER M90` USB WASAPI endpoints (`VID 2D99`), controls Windows volume/mute, provides a **100% Bit-Perfect** lock, and offers opt-in global Volume Key sync (`RegisterHotKey`).
   - **Linux**: Detects Edifier USB hardware (`VID 2d99`) via `/sys/bus/usb/devices` and controls the USB audio sink via `pactl` (PipeWire / PulseAudio).
@@ -105,13 +112,15 @@ Native packages install to `/opt/edifier-desktop` with a `/usr/bin/edifier-deskt
 
   *Linux notes*: Requires BlueZ (`bluetoothd`) for BLE, `pulseaudio-utils` or `pipewire-pulse` (`pactl`) for USB-C volume sync, and a Chromium-based browser (`chromium` / `google-chrome` / `microsoft-edge`) for `--app` window mode (falls back to default browser otherwise).
 
-## How Bluetooth & USB-C Work on the Edifier M60 / M90
+## How Bluetooth & USB-C Work on the Edifier M60 / M90 / MR3
 
 Over **USB-C** (Edifier USB VID `0x2D99`, e.g. `PID 0xA094` on M60), the speakers expose standard **UAC stereo PCM audio** only—Edifier's firmware does not expose ConneX DSP/EQ/input commands over USB HID. Just like the official EDIFIER ConneX phone app, this desktop app sends hardware commands over **BLE concurrently while audio streams over USB-C** (or Bluetooth / HDMI / Optical / AUX).
 
+The **MR3** has no USB audio path this app uses: audio streams over **classic Bluetooth (A2DP)** while BLE carries control only. Pair the speaker in your OS Bluetooth settings for sound, then connect from this app (it advertises as `EDIFIER BLE`) for volume, EQ and Acoustic Tuning.
+
 ## Troubleshooting BLE Connection
 
-1. **Close the EDIFIER ConneX phone app**: Both M60 and M90 accept only **one active BLE connection at a time**.
+1. **Close the EDIFIER ConneX phone app**: M60, M90 and MR3 accept only **one active BLE connection at a time**.
 2. **Speaker not showing up when idle**: On some firmware versions (such as M60 `2.4.1` or M90 `2.5.1`), BLE advertising (`0000f600-...` / `00004503-...`) or GATT service exposure (`4809f601-...` / `48094503-...`) can sleep while idle. Wake the speaker by playing audio or toggling Bluetooth/power, then rescan.
 3. **Changing LDAC drops Bluetooth**: Writing LDAC (`0x49` on M60, `0x92` on M90) can drop Classic BT and BLE momentarily; on M60 it may also reset smart-light sensitivity to `High`.
 4. **M60 FW `2.4.1` custom EQ (`0x44` / `0x43`) behavior**: Per acoustic & BLE testing reported in [`kralonur/edifier-speakers-ble#1`](https://github.com/kralonur/edifier-speakers-ble/issues/1), M60 FW `2.4.1` reverts custom raw `Q` values back to `0x07` (`7`) on `0x43` hardware readback, and custom center frequencies are stored in BLE memory with unverified acoustic DSP effect. Band gain sliders work normally.

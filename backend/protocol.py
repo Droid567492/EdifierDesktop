@@ -7,7 +7,7 @@ Reference specifications:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 import struct
 import time
@@ -20,13 +20,16 @@ from typing import Iterable
 
 MODEL_M60 = "m60"
 MODEL_M90 = "m90"
-SUPPORTED_MODELS = frozenset({MODEL_M60, MODEL_M90})
+MODEL_MR3 = "mr3"
+SUPPORTED_MODELS = frozenset({MODEL_M60, MODEL_M90, MODEL_MR3})
 
 
 def normalize_model(model: str | None) -> str:
     key = (model or MODEL_M60).strip().lower()
     if key in {"m90", "edifier m90"}:
         return MODEL_M90
+    if key in {"mr3", "edifier mr3"}:
+        return MODEL_MR3
     if key in {"m60", "edifier m60", ""}:
         return MODEL_M60
     raise ProtocolError(f"Unsupported speaker model: {model!r}")
@@ -36,6 +39,9 @@ CONNEX_ADVERTISING_SERVICE_UUID = "0000f600-0000-1000-8000-00805f9b34fb"
 M60_CONNEX_ADVERTISING_SERVICE_UUID = CONNEX_ADVERTISING_SERVICE_UUID
 M90_CONNEX_ADVERTISING_SERVICE_UUID = "00004503-0000-1000-8000-00805f9b34fb"
 
+# MR3 (observed via tools/enumerate_gatt.py on real hardware)
+MR3_CONNEX_ADVERTISING_SERVICE_UUID = "0000f300-0000-1000-8000-00805f9b34fb"
+MR3_GATT_SERVICE_UUID = "4809f301-1a48-11e9-ab14-d663bd873d93"
 M60_GATT_SERVICE_UUID = "4809f601-1a48-11e9-ab14-d663bd873d93"
 M90_GATT_SERVICE_UUID = "48094503-1a48-11e9-ab14-d663bd873d93"
 M60_NOTIFY_CHAR_UUID = "48090001-1a48-11e9-ab14-d663bd873d93"
@@ -59,6 +65,17 @@ MAX_VOLUME = 16
 M90_MAX_VOLUME = 50
 M60_INPUT_GROUP = 0x0F
 M90_INPUT_GROUP = 0x1D
+# MR3 replies to the input query (0x61) with group 0x04; 0x01 (Bluetooth) is
+# verified on hardware. Other source codes are assumed to match the M60 map.
+MR3_INPUT_GROUP = 0x04
+MR3_MAX_VOLUME = 30
+MR3_CUSTOM_EQ_FORMAT = 0x0C
+# MR3 "Acoustic Tuning" (room compensation) rides along with the EQ mode in 0xD5 / 0xC4.
+MR3_CALIBRATION_LEN = 6
+MR3_CUTOFF_MIN_HZ = 20
+MR3_CUTOFF_MAX_HZ = 100
+MR3_SLOPES_DB = (6, 12, 18, 24)  # dB/octave, sent as the step index 0..3
+MR3_ACOUSTIC_SPACE_MAX_DB = 4  # 0 .. -4 dB, sent as 0..4
 MAX_DEVICE_NAME_BYTES = 35
 EDIFIER_MFR_COMPANY_ID = 0x07E0
 PAYLOAD_XOR_KEY = 0xA5
@@ -74,8 +91,18 @@ MAX_EQ_GAIN_CODE = 0x0C  # +3.0 dB
 DEFAULT_Q_RAW = 0x07
 
 
+def uses_nine_band_eq(model: str) -> bool:
+    """M90 and MR3 expose the 9-band custom EQ (62 Hz .. 16 kHz)."""
+    return normalize_model(model) in (MODEL_M90, MODEL_MR3)
+
+
 def max_volume_for_model(model: str) -> int:
-    return M90_MAX_VOLUME if normalize_model(model) == MODEL_M90 else MAX_VOLUME
+    m = normalize_model(model)
+    if m == MODEL_M90:
+        return M90_MAX_VOLUME
+    if m == MODEL_MR3:
+        return MR3_MAX_VOLUME
+    return MAX_VOLUME
 
 
 class Opcode(IntEnum):
@@ -256,6 +283,133 @@ class M90EqPreset(IntEnum):
         if key not in mapping:
             raise ValueError(f"Unsupported M90 EQ preset: {value!r}")
         return mapping[key]
+
+
+class MR3EqPreset(IntEnum):
+    """MR3 sound modes: Music (green), Monitor (red), Custom (white)."""
+
+    MUSIC = 0x00  # unverified
+    MONITOR = 0x01  # unverified
+    CUSTOM = 0x02  # verified: speaker reports 0x02 while on the white (Custom) mode
+
+    @property
+    def label(self) -> str:
+        return {
+            MR3EqPreset.MUSIC: "music",
+            MR3EqPreset.MONITOR: "monitor",
+            MR3EqPreset.CUSTOM: "custom",
+        }[self]
+
+    @classmethod
+    def from_str(cls, value: str) -> "MR3EqPreset":
+        mapping = {
+            "music": cls.MUSIC,
+            "monitor": cls.MONITOR,
+            "custom": cls.CUSTOM,
+            "customized": cls.CUSTOM,
+        }
+        key = value.strip().lower()
+        if key not in mapping:
+            raise ValueError(f"Unsupported MR3 EQ preset: {value!r}")
+        return mapping[key]
+
+
+@dataclass(frozen=True)
+class MR3Calibration:
+    """MR3 room compensation ("Acoustic Tuning" in the ConneX app).
+
+    These are the six bytes after the mode byte in the 0xD5 reply. Every 0xC4 mode write has to
+    carry them again: a write with the mode byte alone zeroes them and the speaker buzzes until
+    it is power-cycled. Layout: [group, reset flag, low cutoff Hz, low cutoff slope step,
+    acoustic space step, desktop control].
+    """
+
+    group: int
+    flag: int  # write 1 to reset the low cutoff to its defaults; the speaker reads back 0
+    low_cutoff_hz: int
+    slope_step: int  # index into MR3_SLOPES_DB
+    acoustic_space_step: int  # 0 = 0 dB (middle of the room) .. 4 = -4 dB (corner)
+    desktop_control: int
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "MR3Calibration":
+        if len(data) != MR3_CALIBRATION_LEN:
+            raise ProtocolError(
+                f"MR3 calibration must be {MR3_CALIBRATION_LEN} bytes, got {len(data)}"
+            )
+        return cls(*data)
+
+    def to_bytes(self) -> bytes:
+        # The app never sends a 0 Hz cutoff (it substitutes the minimum), so neither do we.
+        return bytes(
+            [
+                self.group & 0xFF,
+                self.flag & 0xFF,
+                max(MR3_CUTOFF_MIN_HZ, min(MR3_CUTOFF_MAX_HZ, self.low_cutoff_hz)),
+                max(0, min(len(MR3_SLOPES_DB) - 1, self.slope_step)),
+                max(0, min(MR3_ACOUSTIC_SPACE_MAX_DB, self.acoustic_space_step)),
+                self.desktop_control & 0xFF,
+            ]
+        )
+
+    @property
+    def low_cutoff_step_hz(self) -> int:
+        return 10 if self.group == 2 else 5
+
+    @property
+    def slope_db(self) -> int:
+        return MR3_SLOPES_DB[max(0, min(len(MR3_SLOPES_DB) - 1, self.slope_step))]
+
+    @property
+    def acoustic_space_db(self) -> int:
+        return -max(0, min(MR3_ACOUSTIC_SPACE_MAX_DB, self.acoustic_space_step))
+
+    def updated(
+        self,
+        *,
+        low_cutoff_hz: int | None = None,
+        slope_db: int | None = None,
+        acoustic_space_db: int | None = None,
+        desktop_control: bool | None = None,
+        reset_low_cutoff: bool = False,
+    ) -> "MR3Calibration":
+        """Copy with the given settings changed; the reset flag is only set when asked for."""
+        changes: dict[str, int] = {"flag": 1 if reset_low_cutoff else 0}
+        if low_cutoff_hz is not None:
+            step = self.low_cutoff_step_hz
+            if (
+                not MR3_CUTOFF_MIN_HZ <= low_cutoff_hz <= MR3_CUTOFF_MAX_HZ
+                or (low_cutoff_hz - MR3_CUTOFF_MIN_HZ) % step
+            ):
+                raise ValueError(
+                    f"Low cutoff must be {MR3_CUTOFF_MIN_HZ}..{MR3_CUTOFF_MAX_HZ} Hz "
+                    f"in {step} Hz steps"
+                )
+            changes["low_cutoff_hz"] = low_cutoff_hz
+        if slope_db is not None:
+            if slope_db not in MR3_SLOPES_DB:
+                raise ValueError(f"Slope must be one of {MR3_SLOPES_DB} dB/octave")
+            changes["slope_step"] = MR3_SLOPES_DB.index(slope_db)
+        if acoustic_space_db is not None:
+            if not -MR3_ACOUSTIC_SPACE_MAX_DB <= acoustic_space_db <= 0:
+                raise ValueError(
+                    f"Acoustic space must be 0..-{MR3_ACOUSTIC_SPACE_MAX_DB} dB"
+                )
+            changes["acoustic_space_step"] = -acoustic_space_db
+        if desktop_control is not None:
+            changes["desktop_control"] = 1 if desktop_control else 0
+        return replace(self, **changes)
+
+    def to_dict(self) -> dict[str, int | bool]:
+        return {
+            "low_cutoff_hz": self.low_cutoff_hz,
+            "low_cutoff_min_hz": MR3_CUTOFF_MIN_HZ,
+            "low_cutoff_max_hz": MR3_CUTOFF_MAX_HZ,
+            "low_cutoff_step_hz": self.low_cutoff_step_hz,
+            "slope_db": self.slope_db,
+            "acoustic_space_db": self.acoustic_space_db,
+            "desktop_control": self.desktop_control == 1,
+        }
 
 
 class SubOutLevel(IntEnum):
@@ -475,6 +629,17 @@ class EqBand:
             ]
         )
 
+    def to_mr3_bytes(self) -> bytes:
+        """MR3 write record: [flag, band index, freq hi, freq lo, gain code]."""
+        if not 0 <= self.index <= 8:
+            raise ProtocolError(f"MR3 band index must be 0..8, got {self.index}")
+        if not 0 <= self.freq <= 0xFFFF:
+            raise ProtocolError(f"Frequency out of range: {self.freq}")
+        gain_code = max(MIN_EQ_GAIN_CODE, min(MAX_EQ_GAIN_CODE, self.gain_code))
+        return bytes(
+            [0x00, self.index & 0xFF, (self.freq >> 8) & 0xFF, self.freq & 0xFF, gain_code]
+        )
+
     @classmethod
     def from_bytes(cls, data: bytes) -> "EqBand":
         if len(data) != 6:
@@ -531,7 +696,7 @@ class CustomEqState:
 def default_custom_eq_bands(model: str = MODEL_M60) -> list[EqBand]:
     freqs = (
         M90_DEFAULT_BAND_FREQS
-        if normalize_model(model) == MODEL_M90
+        if uses_nine_band_eq(model)
         else DEFAULT_BAND_FREQS
     )
     return [
@@ -719,11 +884,12 @@ def cmd_query_input() -> bytes:
 def cmd_set_input(
     source: InputSource | M90InputSource, model: str = MODEL_M60
 ) -> bytes:
-    group = (
-        M90_INPUT_GROUP
-        if isinstance(source, M90InputSource) or normalize_model(model) == MODEL_M90
-        else M60_INPUT_GROUP
-    )
+    if isinstance(source, M90InputSource) or normalize_model(model) == MODEL_M90:
+        group = M90_INPUT_GROUP
+    elif normalize_model(model) == MODEL_MR3:
+        group = MR3_INPUT_GROUP
+    else:
+        group = M60_INPUT_GROUP
     return build_frame(Opcode.SET_INPUT, bytes([group, int(source)]))
 
 
@@ -745,8 +911,19 @@ def cmd_query_eq_preset() -> bytes:
     return build_frame(Opcode.QUERY_EQ_PRESET)
 
 
-def cmd_set_eq_preset(preset: EqPreset | M90EqPreset) -> bytes:
-    return build_frame(Opcode.SET_EQ_PRESET, bytes([int(preset)]))
+def cmd_set_eq_preset(
+    preset: EqPreset | M90EqPreset | MR3EqPreset, calibration: bytes = b""
+) -> bytes:
+    # The MR3 wants its six calibration bytes (from the 0xD5 reply) after the mode byte;
+    # sending the mode alone resets them to zero.
+    if isinstance(preset, MR3EqPreset):
+        if len(calibration) != MR3_CALIBRATION_LEN:
+            raise ProtocolError(
+                f"MR3 EQ mode writes need {MR3_CALIBRATION_LEN} calibration bytes"
+            )
+    elif calibration:
+        raise ProtocolError("Only the MR3 EQ mode write carries calibration bytes")
+    return build_frame(Opcode.SET_EQ_PRESET, bytes([int(preset)]) + calibration)
 
 
 def cmd_query_custom_eq() -> bytes:
@@ -754,11 +931,13 @@ def cmd_query_custom_eq() -> bytes:
 
 
 def cmd_set_custom_eq_band(band: EqBand, model: str = MODEL_M60) -> bytes:
-    raw_band = (
-        band.to_m90_bytes()
-        if normalize_model(model) == MODEL_M90
-        else band.to_bytes()
-    )
+    m = normalize_model(model)
+    if m == MODEL_MR3:
+        raw_band = band.to_mr3_bytes()
+    elif m == MODEL_M90:
+        raw_band = band.to_m90_bytes()
+    else:
+        raw_band = band.to_bytes()
     return build_frame(Opcode.SET_CUSTOM_EQ_BAND, raw_band)
 
 
@@ -973,7 +1152,7 @@ def decode_input(
 ) -> InputSource | M90InputSource:
     if len(payload) >= 2 and payload[0] == M90_INPUT_GROUP:
         return M90InputSource(payload[1])
-    if len(payload) >= 2 and payload[0] == M60_INPUT_GROUP:
+    if len(payload) >= 2 and payload[0] in (M60_INPUT_GROUP, MR3_INPUT_GROUP):
         return InputSource(payload[1])
     if len(payload) == 1:
         return (
@@ -992,14 +1171,13 @@ def decode_volume(payload: bytes) -> tuple[int, int]:
 
 def decode_eq_preset(
     payload: bytes, model: str = MODEL_M60
-) -> EqPreset | M90EqPreset:
+) -> EqPreset | M90EqPreset | MR3EqPreset:
     if not payload:
         raise ProtocolError("Empty EQ preset payload")
-    return (
-        M90EqPreset(payload[0])
-        if normalize_model(model) == MODEL_M90
-        else EqPreset(payload[0])
-    )
+    m = normalize_model(model)
+    if m == MODEL_MR3:
+        return MR3EqPreset(payload[0])
+    return M90EqPreset(payload[0]) if m == MODEL_M90 else EqPreset(payload[0])
 
 
 def decode_custom_eq(payload: bytes) -> CustomEqState:
@@ -1007,6 +1185,13 @@ def decode_custom_eq(payload: bytes) -> CustomEqState:
         raise ProtocolError(f"Custom EQ payload too short: {len(payload)} bytes")
     fmt = payload[0]
     band_count = payload[1]
+    if fmt == MR3_CUSTOM_EQ_FORMAT and len(payload) >= 3 + band_count * 4:
+        # MR3: [format, count, flag] + count x [index, freq hi, freq lo, gain code]
+        bands = [
+            EqBand.from_m90_bytes(payload[3 + i * 4 : 7 + i * 4])
+            for i in range(band_count)
+        ]
+        return CustomEqState(format_byte=fmt, bands=bands)
     is_m90_format = fmt == 0x10 or (
         band_count == 9
         and len(payload) >= 2 + band_count * 4

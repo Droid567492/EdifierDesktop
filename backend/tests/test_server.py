@@ -286,6 +286,90 @@ def test_m90_demo_mode_full_control_flow(tmp_path: Path) -> None:
         assert "0xCE" in (r.json()["ble_state"]["notice"] or "")
 
 
+def test_mr3_demo_mode_control_flow(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        r = client.post("/api/demo", json={"enabled": True, "model": "mr3"})
+        assert r.status_code == 200
+        ble = r.json()["ble_state"]
+        assert ble["model"] == "mr3"
+        assert ble["device_name"] == "EDIFIER MR3"
+        assert ble["max_volume"] == 30
+        assert ble["input_source"] == "bluetooth"
+        assert len(ble["custom_eq"]["bands"]) == 9
+        calibration = ble["eq_calibration"]
+
+        # Volume (0..30)
+        r = client.post("/api/volume", json={"level": 30})
+        assert r.status_code == 200
+        assert r.json()["ble_state"]["volume"] == 30
+        assert client.post("/api/volume", json={"level": 31}).status_code == 422
+
+        # Only Bluetooth is verified, so input switching is refused.
+        assert client.post("/api/input", json={"source": "usb"}).status_code == 400
+
+        # Music / Monitor / Custom; switching modes must not disturb the calibration.
+        for mode in ("music", "monitor", "custom"):
+            r = client.post("/api/eq/preset", json={"preset": mode})
+            assert r.status_code == 200
+            assert r.json()["ble_state"]["eq_preset"] == mode
+            assert r.json()["ble_state"]["eq_calibration"] == calibration
+        assert client.post("/api/eq/preset", json={"preset": "classic"}).status_code == 400
+
+        # 9-band custom EQ
+        r = client.post("/api/eq/custom/band", json={"index": 8, "gain_db": 2.5})
+        assert r.status_code == 200
+        assert r.json()["ble_state"]["custom_eq"]["bands"][8]["gain_db"] == 2.5
+
+        # Acoustic tuning: only the fields sent change
+        r = client.post(
+            "/api/eq/calibration",
+            json={"low_cutoff_hz": 50, "slope_db": 12, "acoustic_space_db": -2},
+        )
+        assert r.status_code == 200
+        cal = r.json()["ble_state"]["eq_calibration"]
+        assert (cal["low_cutoff_hz"], cal["slope_db"], cal["acoustic_space_db"]) == (50, 12, -2)
+        assert cal["desktop_control"] is False
+
+        r = client.post("/api/eq/calibration", json={"desktop_control": True})
+        assert r.status_code == 200
+        cal = r.json()["ble_state"]["eq_calibration"]
+        assert cal["desktop_control"] is True
+        assert cal["low_cutoff_hz"] == 50
+
+        assert client.post("/api/eq/calibration", json={"low_cutoff_hz": 15}).status_code == 422
+        assert client.post("/api/eq/calibration", json={"low_cutoff_hz": 52}).status_code == 400
+        assert client.post("/api/eq/calibration", json={"slope_db": 7}).status_code == 400
+
+        # Save a 9-band profile
+        r = client.post(
+            "/api/eq/saved",
+            json={
+                "name": "MR3 Curve",
+                "model": "mr3",
+                "gains_db": [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.5],
+                "freqs": [62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+            },
+        )
+        assert r.status_code == 200
+        assert len(r.json()["preset"]["freqs"]) == 9
+        assert len(r.json()["preset"]["gains_db"]) == 9
+
+        # Features the MR3 lacks are refused rather than sent to the speaker.
+        assert client.post("/api/ldac", json={"mode": "96khz"}).status_code == 400
+        assert client.post("/api/smart-light", json={"timer": "10s", "sensitivity": "general"}).status_code == 400
+        assert client.post("/api/device/name", json={"name": "Desk"}).status_code == 400
+
+        # What it does have: prompt tone and Bluetooth audio disconnect
+        r = client.post("/api/prompt-tone", json={"enabled": False})
+        assert r.status_code == 200
+        assert r.json()["ble_state"]["prompt_tone"] is False
+        assert client.post("/api/device/disconnect-bt").status_code == 200
+
+        # The M60 has no acoustic tuning.
+        client.post("/api/demo", json={"enabled": True, "model": "m60"})
+        assert client.post("/api/eq/calibration", json={"low_cutoff_hz": 40}).status_code == 400
+
+
 def test_security_rejects_foreign_origin_and_non_loopback_host(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         # Loopback host & origin succeed

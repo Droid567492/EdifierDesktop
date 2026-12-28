@@ -94,6 +94,16 @@ class EqPresetRequest(BaseModel):
     preset: str
 
 
+class EqCalibrationRequest(BaseModel):
+    """MR3 Acoustic Tuning; only the fields that are sent change."""
+
+    low_cutoff_hz: int | None = Field(default=None, ge=20, le=100)
+    slope_db: int | None = Field(default=None, ge=6, le=24)
+    acoustic_space_db: int | None = Field(default=None, ge=-4, le=0)
+    desktop_control: bool | None = None
+    reset_low_cutoff: bool = False
+
+
 class CustomEqBandRequest(BaseModel):
     index: int = Field(ge=0, le=8)
     gain_db: float = Field(ge=-3.0, le=3.0)
@@ -474,6 +484,20 @@ def create_app(
     async def set_eq_preset(req: EqPresetRequest) -> dict[str, Any]:
         try:
             state = await ctx.ble.set_eq_preset(req.preset)
+            return {"ble_state": state}
+        except Exception as exc:
+            _raise_http(exc)
+
+    @app.post("/api/eq/calibration")
+    async def set_eq_calibration(req: EqCalibrationRequest) -> dict[str, Any]:
+        try:
+            state = await ctx.ble.set_eq_calibration(
+                low_cutoff_hz=req.low_cutoff_hz,
+                slope_db=req.slope_db,
+                acoustic_space_db=req.acoustic_space_db,
+                desktop_control=req.desktop_control,
+                reset_low_cutoff=req.reset_low_cutoff,
+            )
             return {"ble_state": state}
         except Exception as exc:
             _raise_http(exc)

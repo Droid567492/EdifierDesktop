@@ -81,6 +81,14 @@ export const api = {
       q_raw,
     }),
 
+  setEqCalibration: (change: {
+    low_cutoff_hz?: number
+    slope_db?: number
+    acoustic_space_db?: number
+    desktop_control?: boolean
+    reset_low_cutoff?: boolean
+  }) => postJson<{ ble_state: BleState }>('/api/eq/calibration', change),
+
   applyCustomEqAll: (
     bands: { index: number; gain_db: number; freq?: number; q_raw?: number }[],
     name?: string,

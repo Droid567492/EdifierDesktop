@@ -124,7 +124,13 @@ export function SettingsCard({
   }, [ble.device_name])
 
   const disabled = !ble.connected
+  const isM60 = ble.model === 'm60'
   const isM90 = ble.model === 'm90'
+  const isMr3 = ble.model === 'mr3'
+  const modelLabel = ble.model.toUpperCase()
+  // The MR3 reports what it supports (0xD8); the M60 always shows the BT link row, the M90 never does.
+  const showBtLink = isMr3 ? Boolean(ble.capabilities?.a2dp_disconnect) : !isM90
+  const showPowerOff = isMr3 ? Boolean(ble.capabilities?.power_off) : isM90
   const showChannelMaster = isM90 || Boolean(ble.capabilities?.channel_setting)
   const showPowerOnVolume = isM90 || Boolean(ble.capabilities?.power_on_volume_memory)
   const showPairingRecord = isM90 || Boolean(ble.capabilities?.pairing_record)
@@ -140,7 +146,9 @@ export function SettingsCard({
           <Lightbulb size={15} style={{ color: 'var(--accent-amber)' }} />
           {isM90
             ? 'M90 Hardware, Power, Codec & Device Preferences'
-            : 'Hardware Lighting, Codec & Device Preferences'}
+            : isMr3
+              ? 'MR3 Device Preferences'
+              : 'Hardware Lighting, Codec & Device Preferences'}
         </h2>
       </div>
 
@@ -152,7 +160,7 @@ export function SettingsCard({
         }}
       >
         <div>
-          {!isM90 ? (
+          {isM60 ? (
             <>
               <div className="setting-row">
                 <div>
@@ -198,7 +206,7 @@ export function SettingsCard({
                 </div>
               </div>
             </>
-          ) : (
+          ) : isM90 ? (
             <>
               <div className="setting-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -306,7 +314,7 @@ export function SettingsCard({
                 </div>
               </div>
             </>
-          )}
+          ) : null}
 
           <div className="setting-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -398,66 +406,70 @@ export function SettingsCard({
             </div>
 
         <div>
-          <div className="setting-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Cpu size={15} style={{ color: 'var(--text-secondary)' }} />
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>LDAC Codec Preference</div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  May drop BT briefly when changed
+          {!isMr3 && (
+            <div className="setting-row">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Cpu size={15} style={{ color: 'var(--text-secondary)' }} />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>LDAC Codec Preference</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    May drop BT briefly when changed
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="seg-group">
-              {LDAC_MODES.map((m) => (
-                <button
-                  key={m.id}
-                  className={`seg-btn ${ble.ldac_mode === m.id ? 'active' : ''}`}
-                  disabled={disabled}
-                  onClick={() => {
-                    if (ble.demo_mode || dismissed.includes('confirm_ldac')) {
-                      onSetLdac(m.id)
-                    } else {
-                      setDontAskAgainChecked(false)
-                      setConfirmAction({ kind: 'ldac', mode: m.id })
-                    }
-                  }}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="setting-row">
-            <div>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>Device Name</div>
-              <div className="mono" style={{ fontSize: 11, color: nameValid ? 'var(--text-secondary)' : 'var(--accent-rose-text)' }}>
-                {utf8Bytes} / 35 UTF-8 bytes
+              <div className="seg-group">
+                {LDAC_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    className={`seg-btn ${ble.ldac_mode === m.id ? 'active' : ''}`}
+                    disabled={disabled}
+                    onClick={() => {
+                      if (ble.demo_mode || dismissed.includes('confirm_ldac')) {
+                        onSetLdac(m.id)
+                      } else {
+                        setDontAskAgainChecked(false)
+                        setConfirmAction({ kind: 'ldac', mode: m.id })
+                      }
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
               </div>
             </div>
-            <form
-              style={{ display: 'flex', gap: 6, flex: '0 1 240px', minWidth: 0 }}
-              onSubmit={(e) => {
-                e.preventDefault()
-                if (nameValid && !disabled) onRename(nameInput)
-              }}
-            >
-              <input
-                className="text-input"
-                style={{ flex: '1 1 130px', minWidth: 0 }}
-                value={nameInput}
-                disabled={disabled}
-                onChange={(e) => setNameInput(e.target.value)}
-              />
-              <button className="btn" type="submit" disabled={disabled || !nameValid}>
-                <Pencil size={13} />
-                Apply
-              </button>
-            </form>
-          </div>
+          )}
 
-          {!isM90 ? (
+          {!isMr3 && (
+            <div className="setting-row">
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>Device Name</div>
+                <div className="mono" style={{ fontSize: 11, color: nameValid ? 'var(--text-secondary)' : 'var(--accent-rose-text)' }}>
+                  {utf8Bytes} / 35 UTF-8 bytes
+                </div>
+              </div>
+              <form
+                style={{ display: 'flex', gap: 6, flex: '0 1 240px', minWidth: 0 }}
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (nameValid && !disabled) onRename(nameInput)
+                }}
+              >
+                <input
+                  className="text-input"
+                  style={{ flex: '1 1 130px', minWidth: 0 }}
+                  value={nameInput}
+                  disabled={disabled}
+                  onChange={(e) => setNameInput(e.target.value)}
+                />
+                <button className="btn" type="submit" disabled={disabled || !nameValid}>
+                  <Pencil size={13} />
+                  Apply
+                </button>
+              </form>
+            </div>
+          )}
+
+          {showBtLink && (
             <div className="setting-row">
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>Bluetooth Audio Link</div>
@@ -481,12 +493,14 @@ export function SettingsCard({
                 Disconnect BT Audio
               </button>
             </div>
-          ) : (
+          )}
+
+          {showPowerOff && (
             <div className="setting-row">
               <div>
                 <div style={{ fontWeight: 600, fontSize: 13 }}>Speaker Power</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  Send M90 remote shutdown command (0xCE)
+                  Send {modelLabel} remote shutdown command (0xCE)
                 </div>
               </div>
               <button
@@ -502,7 +516,7 @@ export function SettingsCard({
                 }}
               >
                 <Power size={14} />
-                Power Off M90
+                Power Off {modelLabel}
               </button>
             </div>
           )}
@@ -662,7 +676,7 @@ export function SettingsCard({
                 {confirmAction.kind === 'ldac'
                   ? 'Confirm LDAC Codec Change'
                   : confirmAction.kind === 'power_off'
-                    ? 'Power Off Edifier M90?'
+                    ? `Power Off Edifier ${modelLabel}?`
                     : confirmAction.kind === 'forget_paired'
                       ? `Forget "${confirmAction.name}"?`
                       : 'Disconnect Bluetooth Audio?'}
@@ -674,7 +688,7 @@ export function SettingsCard({
                   ? `Changing M90 LDAC preference to "${confirmAction.mode}" may restart the speaker's Bluetooth link while applying the codec. Continue?`
                   : `Changing LDAC preference to "${confirmAction.mode}" can cause the Edifier M60 to drop both Bluetooth audio and BLE control connections while applying the setting, and may reset smart-light sensitivity. Continue?`
                 : confirmAction.kind === 'power_off'
-                  ? 'Sending 0xCE immediately powers off your Edifier M90 over BLE. You will need to wake the speaker manually before reconnecting.'
+                  ? `Sending 0xCE immediately powers off your Edifier ${modelLabel} over BLE. You will need to wake the speaker manually before reconnecting.`
                   : confirmAction.kind === 'forget_paired'
                     ? `Remove paired Bluetooth device ${confirmAction.name} (${confirmAction.mac}) from the speaker's pairing list?`
                     : 'Sending 0xCD disconnects the Bluetooth A2DP audio link (and may drop BLE as well). You may need to reconnect from system Bluetooth settings afterward.'}
