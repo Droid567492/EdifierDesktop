@@ -82,6 +82,9 @@ Download the package for your OS from the [Releases](https://github.com/Droid567
 - **Portable (`EdifierDesktop-v*-win64-portable.exe`)**: Single native `.exe` — run directly with no installation required.
 
 ### macOS (Apple Silicon & Intel, macOS 12+)
+
+> **macOS tester needed:** The macOS build isn't regularly tested on real hardware yet — if you have a Mac and an Edifier speaker, please try the latest `v2.0.0-beta.*` build from [Releases](https://github.com/Droid567492/EdifierDesktop/releases) and share feedback in [Issues](https://github.com/Droid567492/EdifierDesktop/issues)!
+
 - **Homebrew Cask** (zero-cost unsigned/ad-hoc build):
   Download `edifier-desktop.rb` from the release assets (or tap it) and install with `--no-quarantine`:
   ```bash
