@@ -4,6 +4,8 @@
 
 A cross-platform (**Windows & Linux**) unofficial desktop alternative to **EDIFIER ConneX** to control your **Edifier M60**, **Edifier M90** and **Edifier MR3** speakers over **Bluetooth Low Energy (BLE)**, paired with **USB-C** OS audio integration.
 
+> **macOS tester needed:** Native **v2** prerelease builds add **macOS** support alongside Windows and Linux — if you have a Mac and an Edifier speaker, please try the latest `v2.0.0-beta.*` build from [Releases](https://github.com/Droid567492/EdifierDesktop/releases) and share feedback in [Issues](https://github.com/Droid567492/EdifierDesktop/issues)!
+
 ## Screenshots
 
 ### Edifier M60 View (0–16 Volume, 3 Inputs, 6-Band EQ & Smart Light)
