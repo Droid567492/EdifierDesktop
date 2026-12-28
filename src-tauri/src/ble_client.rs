@@ -376,6 +376,22 @@ struct ActiveBleLink {
     disconnect_task: JoinHandle<()>,
 }
 
+struct BleGattSession {
+    peripheral: Peripheral,
+    actual_ble_addr: String,
+    detected_model: SpeakerModel,
+    notify_char: Characteristic,
+    write_char: Characteristic,
+    xor_key: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectMode {
+    Manual,
+    AutoReconnect,
+    BackgroundProbe,
+}
+
 #[derive(Default)]
 struct Tasks {
     poll: Option<JoinHandle<()>>,
@@ -390,6 +406,7 @@ pub struct BleController {
     link: Arc<Mutex<Option<ActiveBleLink>>>,
     reassembler: Arc<Mutex<FrameReassembler>>,
     cmd_lock: Arc<AsyncMutex<()>>,
+    connect_lock: Arc<AsyncMutex<()>>,
     pending: Arc<Mutex<HashMap<(u8, u8), oneshot::Sender<Frame>>>>,
     frame_logs: Arc<Mutex<VecDeque<FrameLogEntry>>>,
     tasks: Arc<Mutex<Tasks>>,
@@ -414,6 +431,7 @@ impl BleController {
             link: Arc::new(Mutex::new(None)),
             reassembler: Arc::new(Mutex::new(FrameReassembler::new(true))),
             cmd_lock: Arc::new(AsyncMutex::new(())),
+            connect_lock: Arc::new(AsyncMutex::new(())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             frame_logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_FRAME_LOGS))),
             tasks: Arc::new(Mutex::new(Tasks::default())),
@@ -454,6 +472,33 @@ impl BleController {
             if let Some(h) = self.tasks.lock().unwrap().reconnect.take() {
                 h.abort();
             }
+        }
+    }
+
+    fn is_reconnect_task_running(&self) -> bool {
+        self.tasks
+            .lock()
+            .unwrap()
+            .reconnect
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
+    }
+
+    fn should_probe_direct_ble(
+        auto_reconnect: bool,
+        user_disconnected: bool,
+        has_saved_addr: bool,
+        active_or_recovering: bool,
+    ) -> bool {
+        auto_reconnect && !user_disconnected && has_saved_addr && !active_or_recovering
+    }
+
+    fn next_ble_probe_backoff(failures: u32) -> Duration {
+        match failures {
+            0 => Duration::from_secs(5),
+            1 => Duration::from_secs(10),
+            2 => Duration::from_secs(20),
+            _ => Duration::from_secs(30),
         }
     }
 
@@ -1503,6 +1548,7 @@ function run(argv) {
         adapter: &Adapter,
         target_addr: &str,
         allow_edifier_ble_fallback: bool,
+        scan_timeout: Duration,
     ) -> Result<Peripheral, String> {
         let mut best_exact: Option<(Peripheral, u32)> = None;
         let mut best_edifier_ble: Option<(Peripheral, u32)> = None;
@@ -1536,7 +1582,7 @@ function run(argv) {
             .await
             .map_err(|e| format!("Failed to scan for {target_addr}: {e}"))?;
         let started = tokio::time::Instant::now();
-        let deadline = started + Duration::from_secs(8);
+        let deadline = started + scan_timeout;
         while tokio::time::Instant::now() < deadline {
             if let Ok(list) = adapter.peripherals().await {
                 for p in list {
@@ -1586,49 +1632,212 @@ function run(argv) {
         })
     }
 
+    async fn attempt_ble_connect(
+        &self,
+        adapter: &Adapter,
+        clean_addr: &str,
+        allow_ble_fallback: bool,
+        scan_timeout: Duration,
+    ) -> Result<BleGattSession, String> {
+        let peripheral = match Self::find_ble_peripheral(
+            adapter,
+            clean_addr,
+            allow_ble_fallback,
+            scan_timeout,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.reset_adapter_cache().await;
+                return Err(e);
+            }
+        };
+
+        let props = peripheral.properties().await.ok().flatten();
+        let actual_ble_addr = Self::peripheral_address_str(&peripheral, props.as_ref());
+        let xor_key = props
+            .as_ref()
+            .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
+            .and_then(|d| extract_xor_key_from_mfr_data(d));
+
+        let (found_service, last_discover_err, last_seen_uuids) =
+            if !peripheral.is_connected().await.unwrap_or(false) {
+                tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
+                    .await
+                    .map_err(|_| format!("Timed out connecting to {actual_ble_addr}"))?
+                    .map_err(|e| format!("Failed to connect to {actual_ble_addr}: {e}"))?;
+                Self::discover_edifier_service(&peripheral, 6).await
+            } else {
+                let (svc, derr, seen) = Self::discover_edifier_service(&peripheral, 6).await;
+                if svc.is_none() {
+                    let _ = tokio::time::timeout(Duration::from_secs(10), peripheral.connect())
+                        .await;
+                    Self::discover_edifier_service(&peripheral, 4).await
+                } else {
+                    (svc, derr, seen)
+                }
+            };
+
+        let Some((service, detected_model)) = found_service else {
+            #[cfg(not(target_os = "linux"))]
+            let _ = peripheral.disconnect().await;
+            #[cfg(target_os = "linux")]
+            if !Self::is_bt_mac(&actual_ble_addr) {
+                let _ = peripheral.disconnect().await;
+            }
+            if let Some(err) = last_discover_err {
+                if last_seen_uuids.is_empty() {
+                    return Err(format!("Failed to discover GATT services: {err}"));
+                }
+            }
+            let seen_desc = if last_seen_uuids.is_empty() {
+                "0 GATT services".to_string()
+            } else {
+                format!("services: {}", last_seen_uuids.join(", "))
+            };
+            return Err(format!(
+                "Connected to device ({seen_desc}), but none of the Edifier M60 (4809f601-...), M90 (48094503-...) or MR3 (4809f301-...) GATT services was exposed. Ensure you selected the BLE device (not a Classic-only audio entry), close the EDIFIER ConneX phone app (only 1 BLE connection is allowed), or wake the speaker by playing audio."
+            ));
+        };
+
+        let n_uuid = notify_char_uuid();
+        let w_uuid = write_char_uuid();
+        let notify_char = service
+            .characteristics
+            .iter()
+            .find(|c| c.uuid == n_uuid)
+            .cloned();
+        let write_char = service
+            .characteristics
+            .iter()
+            .find(|c| c.uuid == w_uuid)
+            .cloned();
+        let (Some(notify_char), Some(write_char)) = (notify_char, write_char) else {
+            let _ = peripheral.disconnect().await;
+            return Err("Edifier GATT control characteristics (48090001/48090002) not found.".into());
+        };
+
+        Ok(BleGattSession {
+            peripheral,
+            actual_ble_addr,
+            detected_model,
+            notify_char,
+            write_char,
+            xor_key,
+        })
+    }
+
     pub async fn connect(self: &Arc<Self>, address: &str) -> Result<SpeakerState, String> {
-        self.connect_inner(address, false).await
+        self.connect_inner(address, ConnectMode::Manual).await
     }
 
     async fn connect_inner(
         self: &Arc<Self>,
         address: &str,
-        preserve_reconnect: bool,
+        mode: ConnectMode,
     ) -> Result<SpeakerState, String> {
         let clean_addr = address.trim().to_string();
         if clean_addr.is_empty() {
             return Err("Bluetooth address is required.".into());
         }
 
-        self.disconnect_inner(preserve_reconnect).await;
-        *self.sim.lock().unwrap() = None;
-        self.user_disconnected.store(false, Ordering::Relaxed);
-        if !preserve_reconnect {
-            self.suppress_auto_connect_until_bt_drop
-                .store(false, Ordering::Relaxed);
-        }
-        *self.reconnect_address.lock().unwrap() = Some(clean_addr.clone());
-        *self.last_emitted_json.lock().unwrap() = None;
-        {
-            let mut st = self.state.lock().unwrap();
-            *st = SpeakerState {
-                connected: false,
-                connecting: true,
-                address: Some(clean_addr.clone()),
-                notice: Some(format!("Connecting to {clean_addr}...")),
-                ..SpeakerState::default()
+        let Ok(_connect_guard) = self.connect_lock.try_lock() else {
+            return Err("A Bluetooth connection attempt is already in progress.".into());
+        };
+
+        if mode != ConnectMode::Manual {
+            let already_active = {
+                let st = self.state.lock().unwrap();
+                st.connected || st.demo_mode
             };
+            if already_active {
+                return Ok(self.snapshot());
+            }
         }
-        self.emit_state();
+
+        match mode {
+            ConnectMode::Manual => {
+                self.disconnect_inner(false).await;
+                *self.sim.lock().unwrap() = None;
+                self.user_disconnected.store(false, Ordering::Relaxed);
+                self.suppress_auto_connect_until_bt_drop
+                    .store(false, Ordering::Relaxed);
+                *self.reconnect_address.lock().unwrap() = Some(clean_addr.clone());
+                *self.last_emitted_json.lock().unwrap() = None;
+                {
+                    let mut st = self.state.lock().unwrap();
+                    *st = SpeakerState {
+                        connected: false,
+                        connecting: true,
+                        address: Some(clean_addr.clone()),
+                        notice: Some(format!("Connecting to {clean_addr}...")),
+                        ..SpeakerState::default()
+                    };
+                }
+                self.emit_state();
+            }
+            ConnectMode::AutoReconnect => {
+                self.disconnect_inner(true).await;
+                *self.sim.lock().unwrap() = None;
+                *self.reconnect_address.lock().unwrap() = Some(clean_addr.clone());
+                *self.last_emitted_json.lock().unwrap() = None;
+                {
+                    let mut st = self.state.lock().unwrap();
+                    *st = SpeakerState {
+                        connected: false,
+                        connecting: true,
+                        address: Some(clean_addr.clone()),
+                        notice: Some(format!("Reconnecting to {clean_addr}...")),
+                        ..SpeakerState::default()
+                    };
+                }
+                self.emit_state();
+            }
+            ConnectMode::BackgroundProbe => {
+                // Keep idle UI state unchanged while probing in the background.
+            }
+        }
 
         let connect_result: Result<(), String> = async {
             let classic_target = self.resolve_classic_bt_target(&clean_addr).await;
             if let Some(ref classic) = classic_target {
                 self.set_saved_classic_mac(Some(classic.mac.clone()));
-                if !preserve_reconnect && !classic.connected {
+            }
+
+            let allow_ble_fallback = classic_target.is_some() || Self::is_bt_mac(&clean_addr);
+            let has_classic_wake_fallback = mode == ConnectMode::Manual
+                && classic_target.as_ref().is_some_and(|c| !c.connected);
+            let direct_timeout = match mode {
+                ConnectMode::Manual if has_classic_wake_fallback => Duration::from_secs(4),
+                ConnectMode::Manual => Duration::from_secs(8),
+                ConnectMode::AutoReconnect => Duration::from_secs(5),
+                ConnectMode::BackgroundProbe => Duration::from_secs(4),
+            };
+
+            // Attempt 1: Connect directly over BLE without requiring Classic BT audio (keeps USB-C/AUX/HDMI untouched).
+            let mut adapter = self.get_ready_adapter().await?;
+            let direct_res = self
+                .attempt_ble_connect(&adapter, &clean_addr, allow_ble_fallback, direct_timeout)
+                .await;
+
+            // Attempt 2: Only on manual connect, if direct BLE failed and Classic BT is disconnected,
+            // wake the speaker's BLE radio via Classic Bluetooth and retry discovery.
+            let session = match direct_res {
+                Ok(sess) => sess,
+                Err(direct_err) => {
+                    let Some(classic) = classic_target.as_ref().filter(|_| {
+                        mode == ConnectMode::Manual && has_classic_wake_fallback
+                    }) else {
+                        return Err(direct_err);
+                    };
+
                     {
                         let mut st = self.state.lock().unwrap();
-                        st.notice = Some("Connecting Bluetooth audio device...".into());
+                        st.notice = Some(
+                            "Speaker BLE not awake yet — connecting Bluetooth audio to wake BLE..."
+                                .into(),
+                        );
                     }
                     self.emit_state();
 
@@ -1642,96 +1851,37 @@ function run(argv) {
 
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                     self.reset_adapter_cache().await;
+                    adapter = self.get_ready_adapter().await?;
+                    self.attempt_ble_connect(&adapter, &clean_addr, true, Duration::from_secs(8))
+                        .await?
+                }
+            };
+
+            if mode == ConnectMode::BackgroundProbe {
+                let abort_probe = {
+                    let st = self.state.lock().unwrap();
+                    st.connected || st.demo_mode
+                } || self.user_disconnected.load(Ordering::Relaxed)
+                    || !self.auto_reconnect_enabled.load(Ordering::Relaxed);
+                if abort_probe {
+                    let _ = session.peripheral.disconnect().await;
+                    return Err("Background probe aborted: session state changed.".into());
                 }
             }
 
-            let allow_ble_fallback = classic_target.is_some() || Self::is_bt_mac(&clean_addr);
-            let adapter = self.get_ready_adapter().await?;
-            let peripheral = match Self::find_ble_peripheral(&adapter, &clean_addr, allow_ble_fallback).await {
-                Ok(p) => p,
-                Err(e) => {
-                    self.reset_adapter_cache().await;
-                    return Err(e);
-                }
-            };
+            let BleGattSession {
+                peripheral,
+                actual_ble_addr,
+                detected_model,
+                notify_char,
+                write_char,
+                xor_key,
+            } = session;
 
-            let props = peripheral.properties().await.ok().flatten();
-            let actual_ble_addr = Self::peripheral_address_str(&peripheral, props.as_ref());
-            *self.reconnect_address.lock().unwrap() = Some(actual_ble_addr.clone());
-            {
-                let mut st = self.state.lock().unwrap();
-                st.address = Some(actual_ble_addr.clone());
-                if let Some(ref c) = classic_target {
-                    st.classic_mac = Some(c.mac.clone());
-                }
-            }
-
-            let detected_xor = props
-                .as_ref()
-                .and_then(|pr| pr.manufacturer_data.get(&EDIFIER_MFR_COMPANY_ID))
-                .and_then(|d| extract_xor_key_from_mfr_data(d));
-            *self.xor_key.lock().unwrap() = detected_xor;
-            self.reassembler.lock().unwrap().set_xor_key(detected_xor);
-
-            let (found_service, last_discover_err, last_seen_uuids) =
-                if !peripheral.is_connected().await.unwrap_or(false) {
-                    tokio::time::timeout(Duration::from_secs(15), peripheral.connect())
-                        .await
-                        .map_err(|_| format!("Timed out connecting to {actual_ble_addr}"))?
-                        .map_err(|e| format!("Failed to connect to {actual_ble_addr}: {e}"))?;
-                    Self::discover_edifier_service(&peripheral, 6).await
-                } else {
-                    let (svc, derr, seen) = Self::discover_edifier_service(&peripheral, 6).await;
-                    if svc.is_none() {
-                        let _ =
-                            tokio::time::timeout(Duration::from_secs(10), peripheral.connect())
-                                .await;
-                        Self::discover_edifier_service(&peripheral, 4).await
-                    } else {
-                        (svc, derr, seen)
-                    }
-                };
-
-            let Some((service, detected_model)) = found_service else {
-                #[cfg(not(target_os = "linux"))]
-                let _ = peripheral.disconnect().await;
-                #[cfg(target_os = "linux")]
-                if !Self::is_bt_mac(&actual_ble_addr) {
-                    let _ = peripheral.disconnect().await;
-                }
-                if let Some(err) = last_discover_err {
-                    if last_seen_uuids.is_empty() {
-                        return Err(format!("Failed to discover GATT services: {err}"));
-                    }
-                }
-                let seen_desc = if last_seen_uuids.is_empty() {
-                    "0 GATT services".to_string()
-                } else {
-                    format!("services: {}", last_seen_uuids.join(", "))
-                };
-                return Err(format!(
-                    "Connected to device ({seen_desc}), but none of the Edifier M60 (4809f601-...), M90 (48094503-...) or MR3 (4809f301-...) GATT services was exposed. Ensure you selected the BLE device (not a Classic-only audio entry), close the EDIFIER ConneX phone app (only 1 BLE connection is allowed), or wake the speaker by playing audio."
-                ));
-            };
-
-            let n_uuid = notify_char_uuid();
-            let w_uuid = write_char_uuid();
-            let notify_char = service
-                .characteristics
-                .iter()
-                .find(|c| c.uuid == n_uuid)
-                .cloned();
-            let write_char = service
-                .characteristics
-                .iter()
-                .find(|c| c.uuid == w_uuid)
-                .cloned();
-            let (Some(notify_char), Some(write_char)) = (notify_char, write_char) else {
-                let _ = peripheral.disconnect().await;
-                return Err("Edifier GATT control characteristics (48090001/48090002) not found.".into());
-            };
-
+            *self.xor_key.lock().unwrap() = xor_key;
+            self.reassembler.lock().unwrap().set_xor_key(xor_key);
             self.reassembler.lock().unwrap().clear();
+
             if let Err(e) = peripheral.subscribe(&notify_char).await {
                 let _ = peripheral.disconnect().await;
                 return Err(format!("Failed to subscribe to BLE notifications: {e}"));
@@ -1773,11 +1923,16 @@ function run(argv) {
                 disconnect_task,
             });
 
+            *self.reconnect_address.lock().unwrap() = Some(actual_ble_addr.clone());
             {
                 let mut st = self.state.lock().unwrap();
                 st.connected = true;
                 st.connecting = false;
                 st.demo_mode = false;
+                st.address = Some(actual_ble_addr);
+                if let Some(ref c) = classic_target {
+                    st.classic_mac = Some(c.mac.clone());
+                }
                 st.model = detected_model.as_str().into();
                 st.max_volume = detected_model.max_volume();
                 st.device_name = detected_model.default_device_name().into();
@@ -1801,15 +1956,17 @@ function run(argv) {
         .await;
 
         if let Err(err) = connect_result {
-            self.cleanup_link(false).await;
-            {
-                let mut st = self.state.lock().unwrap();
-                st.connected = false;
-                st.connecting = false;
-                st.last_error = Some(err.clone());
-                st.notice = None;
+            if mode != ConnectMode::BackgroundProbe {
+                self.cleanup_link(false).await;
+                {
+                    let mut st = self.state.lock().unwrap();
+                    st.connected = false;
+                    st.connecting = false;
+                    st.last_error = Some(err.clone());
+                    st.notice = None;
+                }
+                self.emit_state();
             }
-            self.emit_state();
             return Err(err);
         }
 
@@ -1875,18 +2032,16 @@ function run(argv) {
         self.suppress_auto_connect_until_bt_drop
             .store(true, Ordering::Relaxed);
         let st = self.disconnect_inner(false).await;
-        let classic_to_disconnect = if let Some(m) = state_classic_mac {
-            Some(m)
-        } else if let Some(m) = saved_classic {
-            Some(m)
-        } else {
-            Self::list_paired_classic_edifier(None)
-                .await
-                .into_iter()
-                .find(|d| d.connected)
-                .map(|d| d.mac)
-                .or(prev_addr)
-        };
+        // Only disconnect Classic Bluetooth if it is actually connected so USB-C/AUX/HDMI users are left undisturbed.
+        let pref = state_classic_mac
+            .as_deref()
+            .or(saved_classic.as_deref())
+            .or_else(|| prev_addr.as_deref().filter(|a| Self::is_bt_mac(a)));
+        let classic_to_disconnect = Self::list_paired_classic_edifier(pref)
+            .await
+            .into_iter()
+            .find(|d| d.connected)
+            .map(|d| d.mac);
         if let Some(addr) = classic_to_disconnect {
             Self::disconnect_bt_device(&addr).await;
         }
@@ -1938,7 +2093,7 @@ function run(argv) {
                 let Some(addr) = addr_opt else {
                     break;
                 };
-                match self_arc.connect_inner(&addr, true).await {
+                match self_arc.connect_inner(&addr, ConnectMode::AutoReconnect).await {
                     Ok(_) => break,
                     Err(_) => {
                         if !self_arc.auto_reconnect_enabled.load(Ordering::Relaxed)
@@ -1967,10 +2122,14 @@ function run(argv) {
     pub async fn run_presence_watcher(self: Arc<Self>) {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let mut prev_bt_connected = false;
+        let mut ble_probe_failures: u32 = 0;
+        let mut next_ble_probe_at = tokio::time::Instant::now();
 
         loop {
-            if !self.auto_reconnect_enabled.load(Ordering::Relaxed) {
+            let auto_reconnect = self.auto_reconnect_enabled.load(Ordering::Relaxed);
+            if !auto_reconnect {
                 prev_bt_connected = false;
+                ble_probe_failures = 0;
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 continue;
             }
@@ -1979,8 +2138,10 @@ function run(argv) {
                 let st = self.state.lock().unwrap();
                 (st.connected, st.connecting, st.demo_mode)
             };
-            if connected || connecting || demo {
+            let recovering = self.is_reconnect_task_running();
+            if connected || connecting || demo || recovering {
                 prev_bt_connected = connected;
+                ble_probe_failures = 0;
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 continue;
             }
@@ -1989,6 +2150,7 @@ function run(argv) {
             let saved_classic = self.saved_classic_mac.lock().unwrap().clone();
             if saved_addr.is_none() && saved_classic.is_none() {
                 prev_bt_connected = false;
+                ble_probe_failures = 0;
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 continue;
             }
@@ -2024,71 +2186,96 @@ function run(argv) {
                 },
             };
 
-            if !classic_connected {
-                prev_bt_connected = false;
-                self.suppress_auto_connect_until_bt_drop
-                    .store(false, Ordering::Relaxed);
-                tokio::time::sleep(Duration::from_secs(4)).await;
-                continue;
-            }
-
-            if self
-                .suppress_auto_connect_until_bt_drop
-                .load(Ordering::Relaxed)
-            {
-                tokio::time::sleep(Duration::from_secs(4)).await;
-                continue;
-            }
-
-            if !prev_bt_connected {
-                tokio::time::sleep(Duration::from_millis(1500)).await;
-            }
-            prev_bt_connected = true;
-
-            let still_idle = {
-                let st = self.state.lock().unwrap();
-                !(st.connected || st.connecting || st.demo_mode)
-            };
-            if !self.auto_reconnect_enabled.load(Ordering::Relaxed)
-                || self
+            if classic_connected {
+                if self
                     .suppress_auto_connect_until_bt_drop
                     .load(Ordering::Relaxed)
-                || !still_idle
-            {
-                tokio::time::sleep(Duration::from_secs(4)).await;
-                continue;
-            }
-
-            let target_addr = match saved_addr.or_else(|| matched_classic.map(|c| c.mac)) {
-                Some(a) => a,
-                None => {
+                {
                     tokio::time::sleep(Duration::from_secs(4)).await;
                     continue;
                 }
-            };
 
-            self.reset_adapter_cache().await;
-            match self.connect_inner(&target_addr, true).await {
-                Ok(_) => {
-                    tokio::time::sleep(Duration::from_secs(4)).await;
+                if !prev_bt_connected {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    // Fresh physical power-on over Classic BT clears a prior manual disconnect.
+                    self.user_disconnected.store(false, Ordering::Relaxed);
                 }
-                Err(_) => {
-                    let cleared = {
-                        let mut st = self.state.lock().unwrap();
-                        if !st.connected && !st.connecting && !st.demo_mode {
-                            st.last_error = None;
-                            st.notice = None;
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if cleared {
-                        self.emit_state();
+                prev_bt_connected = true;
+
+                let still_idle = {
+                    let st = self.state.lock().unwrap();
+                    !(st.connected || st.connecting || st.demo_mode)
+                } && !self.is_reconnect_task_running();
+                if !self.auto_reconnect_enabled.load(Ordering::Relaxed)
+                    || self
+                        .suppress_auto_connect_until_bt_drop
+                        .load(Ordering::Relaxed)
+                    || !still_idle
+                {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    continue;
+                }
+
+                let target_addr = match saved_addr.or_else(|| matched_classic.map(|c| c.mac)) {
+                    Some(a) => a,
+                    None => {
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        continue;
                     }
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                };
+
+                self.reset_adapter_cache().await;
+                match self
+                    .connect_inner(&target_addr, ConnectMode::BackgroundProbe)
+                    .await
+                {
+                    Ok(_) => {
+                        ble_probe_failures = 0;
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    }
+                }
+                continue;
+            }
+
+            // Classic BT audio is closed (e.g., speaker is awake on USB-C / AUX / HDMI / Optical).
+            prev_bt_connected = false;
+            self.suppress_auto_connect_until_bt_drop
+                .store(false, Ordering::Relaxed);
+
+            let active_or_recovering = {
+                let st = self.state.lock().unwrap();
+                st.connected || st.connecting || st.demo_mode
+            } || self.is_reconnect_task_running();
+            let user_disc = self.user_disconnected.load(Ordering::Relaxed);
+            if Self::should_probe_direct_ble(
+                self.auto_reconnect_enabled.load(Ordering::Relaxed),
+                user_disc,
+                saved_addr.is_some(),
+                active_or_recovering,
+            ) && tokio::time::Instant::now() >= next_ble_probe_at
+            {
+                if let Some(ble_addr) = saved_addr.as_deref() {
+                    match self
+                        .connect_inner(ble_addr, ConnectMode::BackgroundProbe)
+                        .await
+                    {
+                        Ok(_) => {
+                            ble_probe_failures = 0;
+                            next_ble_probe_at =
+                                tokio::time::Instant::now() + Duration::from_secs(4);
+                        }
+                        Err(_) => {
+                            let delay = Self::next_ble_probe_backoff(ble_probe_failures);
+                            ble_probe_failures = ble_probe_failures.saturating_add(1);
+                            next_ble_probe_at = tokio::time::Instant::now() + delay;
+                        }
+                    }
                 }
             }
+            tokio::time::sleep(Duration::from_secs(4)).await;
         }
     }
 
@@ -3356,5 +3543,37 @@ mod tests {
         assert_eq!(st.a2dp_state, "closed");
         let st = ctrl.power_off_device().await.unwrap();
         assert!(st.notice.unwrap().contains("MR3"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_connect_attempt_is_rejected_without_disturbing_session() {
+        let ctrl = BleController::new();
+        let demo = ctrl.set_demo_mode(true, "m60").await.unwrap();
+        assert!(demo.connected);
+        assert!(demo.demo_mode);
+
+        let _guard = ctrl.connect_lock.lock().await;
+        let err = ctrl.connect("AA:BB:CC:DD:EE:FF").await.unwrap_err();
+        assert!(err.contains("already in progress"), "unexpected err: {err}");
+
+        let after = ctrl.snapshot();
+        assert!(after.connected);
+        assert!(after.demo_mode);
+        assert_eq!(after.model, "m60");
+    }
+
+    #[test]
+    fn direct_ble_probe_policy_and_backoff() {
+        assert!(BleController::should_probe_direct_ble(true, false, true, false));
+        assert!(!BleController::should_probe_direct_ble(false, false, true, false));
+        assert!(!BleController::should_probe_direct_ble(true, true, true, false));
+        assert!(!BleController::should_probe_direct_ble(true, false, false, false));
+        assert!(!BleController::should_probe_direct_ble(true, false, true, true));
+
+        assert_eq!(BleController::next_ble_probe_backoff(0), Duration::from_secs(5));
+        assert_eq!(BleController::next_ble_probe_backoff(1), Duration::from_secs(10));
+        assert_eq!(BleController::next_ble_probe_backoff(2), Duration::from_secs(20));
+        assert_eq!(BleController::next_ble_probe_backoff(3), Duration::from_secs(30));
+        assert_eq!(BleController::next_ble_probe_backoff(99), Duration::from_secs(30));
     }
 }

@@ -2,6 +2,9 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [Unreleased]
+- **Direct BLE Connect & Auto-Reconnect in USB-C Mode (#4)**: Manual Connect and startup auto-reconnect now connect directly to the speaker's BLE endpoint without requiring Classic Bluetooth audio (A2DP) first, keeping USB-C / AUX / Optical / HDMI inputs untouched. Classic Bluetooth wake is only used as a fallback if direct BLE fails on manual connect, Disconnect leaves system Bluetooth alone when A2DP is closed, and a connection mutex prevents overlapping connection attempts.
+
 ## [v2.0.0-beta.14] - 2026-12-28
 - **Edifier MR3 Support**: Auto-detects the MR3 over BLE (GATT service `4809f301-...`) with volume (`0–30`), Music / Monitor / Custom EQ modes, the 9-band custom EQ, a read-only input display, Prompt Tone, Disconnect BT Audio, Remote Shutdown, and a built-in **Demo Mode: MR3** emulator. The USB-C panel and status pill are hidden for it (the MR3 has no USB input).
 - **MR3 Acoustic Tuning**: New card for the speaker's room compensation: Low Cutoff (`20–100 Hz`, with Reset), Slope (`6–24 dB`/octave), Acoustic Space (`0` to `-4 dB`) and Desktop Control.
