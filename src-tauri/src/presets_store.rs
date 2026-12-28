@@ -1,4 +1,4 @@
-//! Persistent JSON configuration and saved custom 6/9-band EQ profiles.
+//! Persistent JSON configuration and saved custom 6/9-band EQ profiles (M60 / M90 / MR3).
 
 use std::collections::HashSet;
 use std::fs;
@@ -382,7 +382,11 @@ impl PresetsStore {
             _ if freqs.len() == 9 || gains_db.len() == 9 => "m90".into(),
             _ => "m60".into(),
         };
-        let max_bands = if resolved_model == "m90" { 9 } else { 6 };
+        let max_bands = if matches!(resolved_model.as_str(), "m90" | "mr3") {
+            9
+        } else {
+            6
+        };
         let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
         let profile = SavedEqProfile {
             id: format!("user-{short_id}"),

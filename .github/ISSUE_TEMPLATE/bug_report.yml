@@ -10,7 +10,8 @@ body:
       options:
         - Edifier M60
         - Edifier M90
-        - Both / General
+        - Edifier MR3
+        - All / Multiple / General
     validations:
       required: true
 
@@ -18,7 +19,7 @@ body:
     id: app_version
     attributes:
       label: App Version
-      placeholder: e.g., v2.0.0-beta.3 (or v1.4.1)
+      placeholder: e.g., v1.4.1 (or v2.0.0-beta.3)
     validations:
       required: true
 

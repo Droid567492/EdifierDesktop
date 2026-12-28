@@ -1,8 +1,9 @@
-//! Edifier M60 / M90 BLE Control Protocol implementation.
+//! Edifier M60 / M90 / MR3 BLE Control Protocol implementation.
 //!
 //! Reference specifications:
 //! - Edifier M60 firmware 2.4.1 (`kralonur/edifier-speakers-ble` `docs/edifier-m60-ble.md`)
 //! - Edifier M90 firmware 2.5.1 (`kralonur/edifier-speakers-ble` `docs/edifier-m90-ble.md`)
+//! - Edifier MR3 firmware 1.0.7 (`docs/MR3_NOTES.md`)
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -12,8 +13,11 @@ pub const M60_CONNEX_ADVERTISING_SERVICE_UUID_STR: &str =
     "0000f600-0000-1000-8000-00805f9b34fb";
 pub const M90_CONNEX_ADVERTISING_SERVICE_UUID_STR: &str =
     "00004503-0000-1000-8000-00805f9b34fb";
+pub const MR3_CONNEX_ADVERTISING_SERVICE_UUID_STR: &str =
+    "0000f300-0000-1000-8000-00805f9b34fb";
 pub const M60_GATT_SERVICE_UUID_STR: &str = "4809f601-1a48-11e9-ab14-d663bd873d93";
 pub const M90_GATT_SERVICE_UUID_STR: &str = "48094503-1a48-11e9-ab14-d663bd873d93";
+pub const MR3_GATT_SERVICE_UUID_STR: &str = "4809f301-1a48-11e9-ab14-d663bd873d93";
 pub const EDIFIER_NOTIFY_CHAR_UUID_STR: &str = "48090001-1a48-11e9-ab14-d663bd873d93";
 pub const EDIFIER_WRITE_CHAR_UUID_STR: &str = "48090002-1a48-11e9-ab14-d663bd873d93";
 
@@ -25,12 +29,20 @@ pub fn m90_adv_uuid() -> Uuid {
     Uuid::parse_str(M90_CONNEX_ADVERTISING_SERVICE_UUID_STR).unwrap()
 }
 
+pub fn mr3_adv_uuid() -> Uuid {
+    Uuid::parse_str(MR3_CONNEX_ADVERTISING_SERVICE_UUID_STR).unwrap()
+}
+
 pub fn m60_service_uuid() -> Uuid {
     Uuid::parse_str(M60_GATT_SERVICE_UUID_STR).unwrap()
 }
 
 pub fn m90_service_uuid() -> Uuid {
     Uuid::parse_str(M90_GATT_SERVICE_UUID_STR).unwrap()
+}
+
+pub fn mr3_service_uuid() -> Uuid {
+    Uuid::parse_str(MR3_GATT_SERVICE_UUID_STR).unwrap()
 }
 
 pub fn notify_char_uuid() -> Uuid {
@@ -49,8 +61,18 @@ pub const HEADER_MAGIC_ED: u8 = 0xED;
 
 pub const M60_MAX_VOLUME: u8 = 16;
 pub const M90_MAX_VOLUME: u8 = 50;
+pub const MR3_MAX_VOLUME: u8 = 30;
 pub const M60_INPUT_GROUP: u8 = 0x0F;
 pub const M90_INPUT_GROUP: u8 = 0x1D;
+/// MR3 replies to the input query (0x61) with group 0x04; 0x01 (Bluetooth) is verified on hardware.
+pub const MR3_INPUT_GROUP: u8 = 0x04;
+pub const MR3_CUSTOM_EQ_FORMAT: u8 = 0x0C;
+/// MR3 "Acoustic Tuning" (room compensation) rides along with the EQ mode in 0xD5 / 0xC4.
+pub const MR3_CALIBRATION_LEN: usize = 6;
+pub const MR3_CUTOFF_MIN_HZ: u8 = 20;
+pub const MR3_CUTOFF_MAX_HZ: u8 = 100;
+pub const MR3_SLOPES_DB: [u8; 4] = [6, 12, 18, 24];
+pub const MR3_ACOUSTIC_SPACE_MAX_DB: i32 = 4;
 pub const MAX_DEVICE_NAME_BYTES: usize = 35;
 pub const EDIFIER_MFR_COMPANY_ID: u16 = 0x07E0;
 pub const PAYLOAD_XOR_KEY: u8 = 0xA5;
@@ -77,6 +99,7 @@ pub enum ProtocolError {
 pub enum SpeakerModel {
     M60,
     M90,
+    Mr3,
 }
 
 impl SpeakerModel {
@@ -84,6 +107,7 @@ impl SpeakerModel {
         match self {
             SpeakerModel::M60 => "m60",
             SpeakerModel::M90 => "m90",
+            SpeakerModel::Mr3 => "mr3",
         }
     }
 
@@ -91,6 +115,7 @@ impl SpeakerModel {
         match value.trim().to_ascii_lowercase().as_str() {
             "m60" | "edifier m60" | "" => Ok(SpeakerModel::M60),
             "m90" | "edifier m90" => Ok(SpeakerModel::M90),
+            "mr3" | "edifier mr3" => Ok(SpeakerModel::Mr3),
             _ => Err(ProtocolError::Invalid(format!(
                 "Unsupported speaker model: {value:?}"
             ))),
@@ -101,6 +126,7 @@ impl SpeakerModel {
         match self {
             SpeakerModel::M60 => M60_MAX_VOLUME,
             SpeakerModel::M90 => M90_MAX_VOLUME,
+            SpeakerModel::Mr3 => MR3_MAX_VOLUME,
         }
     }
 
@@ -108,6 +134,34 @@ impl SpeakerModel {
         match self {
             SpeakerModel::M60 => M60_INPUT_GROUP,
             SpeakerModel::M90 => M90_INPUT_GROUP,
+            SpeakerModel::Mr3 => MR3_INPUT_GROUP,
+        }
+    }
+
+    pub fn uses_nine_band_eq(self) -> bool {
+        matches!(self, SpeakerModel::M90 | SpeakerModel::Mr3)
+    }
+
+    pub fn custom_eq_format_byte(self) -> u8 {
+        match self {
+            SpeakerModel::M60 => 0x03,
+            SpeakerModel::M90 => 0x10,
+            SpeakerModel::Mr3 => MR3_CUSTOM_EQ_FORMAT,
+        }
+    }
+
+    pub fn default_device_name(self) -> &'static str {
+        match self {
+            SpeakerModel::M60 => "EDIFIER M60",
+            SpeakerModel::M90 => "EDIFIER M90",
+            SpeakerModel::Mr3 => "EDIFIER MR3",
+        }
+    }
+
+    pub fn default_eq_preset_label(self) -> &'static str {
+        match self {
+            SpeakerModel::M90 => "classic",
+            SpeakerModel::M60 | SpeakerModel::Mr3 => "music",
         }
     }
 }
@@ -385,6 +439,174 @@ impl M90EqPreset {
             _ => Err(ProtocolError::Invalid(format!(
                 "Unsupported M90 EQ preset: {value:?}"
             ))),
+        }
+    }
+}
+
+/// MR3 sound modes: Music (green LED), Monitor (red LED), Custom (white LED).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Mr3EqPreset {
+    Music = 0x00,
+    Monitor = 0x01,
+    Custom = 0x02,
+}
+
+impl Mr3EqPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Music => "music",
+            Self::Monitor => "monitor",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Result<Self, ProtocolError> {
+        match v {
+            0x00 => Ok(Self::Music),
+            0x01 => Ok(Self::Monitor),
+            0x02 => Ok(Self::Custom),
+            _ => Err(ProtocolError::Invalid(format!(
+                "Invalid MR3 EQ preset byte: 0x{v:02X}"
+            ))),
+        }
+    }
+
+    pub fn from_str(value: &str) -> Result<Self, ProtocolError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "music" => Ok(Self::Music),
+            "monitor" => Ok(Self::Monitor),
+            "custom" | "customized" => Ok(Self::Custom),
+            _ => Err(ProtocolError::Invalid(format!(
+                "Unsupported MR3 EQ preset: {value:?}"
+            ))),
+        }
+    }
+}
+
+/// MR3 room compensation ("Acoustic Tuning" in the ConneX app).
+///
+/// Six bytes following the mode byte in `0xD5` replies. Every `0xC4` mode write must echo
+/// them: a bare mode byte zeroes them and makes the speaker buzz until power-cycled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mr3Calibration {
+    pub group: u8,
+    pub flag: u8,
+    pub low_cutoff_hz: u8,
+    pub slope_step: u8,
+    pub acoustic_space_step: u8,
+    pub desktop_control: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mr3CalibrationDto {
+    pub low_cutoff_hz: u8,
+    pub low_cutoff_min_hz: u8,
+    pub low_cutoff_max_hz: u8,
+    pub low_cutoff_step_hz: u8,
+    pub slope_db: u8,
+    pub acoustic_space_db: i32,
+    pub desktop_control: bool,
+}
+
+impl Mr3Calibration {
+    pub fn from_bytes(data: &[u8]) -> Result<Self, ProtocolError> {
+        if data.len() != MR3_CALIBRATION_LEN {
+            return Err(ProtocolError::Invalid(format!(
+                "MR3 calibration must be {MR3_CALIBRATION_LEN} bytes, got {}",
+                data.len()
+            )));
+        }
+        Ok(Self {
+            group: data[0],
+            flag: data[1],
+            low_cutoff_hz: data[2],
+            slope_step: data[3],
+            acoustic_space_step: data[4],
+            desktop_control: data[5],
+        })
+    }
+
+    pub fn to_bytes(self) -> [u8; MR3_CALIBRATION_LEN] {
+        [
+            self.group,
+            self.flag,
+            self.low_cutoff_hz.clamp(MR3_CUTOFF_MIN_HZ, MR3_CUTOFF_MAX_HZ),
+            self.slope_step.min((MR3_SLOPES_DB.len() - 1) as u8),
+            self.acoustic_space_step.min(MR3_ACOUSTIC_SPACE_MAX_DB as u8),
+            self.desktop_control,
+        ]
+    }
+
+    pub fn low_cutoff_step_hz(self) -> u8 {
+        if self.group == 2 {
+            10
+        } else {
+            5
+        }
+    }
+
+    pub fn slope_db(self) -> u8 {
+        MR3_SLOPES_DB[(self.slope_step as usize).min(MR3_SLOPES_DB.len() - 1)]
+    }
+
+    pub fn acoustic_space_db(self) -> i32 {
+        -(self.acoustic_space_step.min(MR3_ACOUSTIC_SPACE_MAX_DB as u8) as i32)
+    }
+
+    pub fn updated(
+        self,
+        low_cutoff_hz: Option<i32>,
+        slope_db: Option<i32>,
+        acoustic_space_db: Option<i32>,
+        desktop_control: Option<bool>,
+        reset_low_cutoff: bool,
+    ) -> Result<Self, ProtocolError> {
+        let mut next = self;
+        next.flag = if reset_low_cutoff { 1 } else { 0 };
+        if let Some(hz) = low_cutoff_hz {
+            let step = self.low_cutoff_step_hz() as i32;
+            let min_hz = MR3_CUTOFF_MIN_HZ as i32;
+            let max_hz = MR3_CUTOFF_MAX_HZ as i32;
+            if hz < min_hz || hz > max_hz || (hz - min_hz) % step != 0 {
+                return Err(ProtocolError::Invalid(format!(
+                    "Low cutoff must be {min_hz}..{max_hz} Hz in {step} Hz steps"
+                )));
+            }
+            next.low_cutoff_hz = hz as u8;
+        }
+        if let Some(slope) = slope_db {
+            let Some(pos) = MR3_SLOPES_DB.iter().position(|&s| s as i32 == slope) else {
+                return Err(ProtocolError::Invalid(format!(
+                    "Slope must be one of {:?} dB/octave",
+                    MR3_SLOPES_DB
+                )));
+            };
+            next.slope_step = pos as u8;
+        }
+        if let Some(space) = acoustic_space_db {
+            if space < -MR3_ACOUSTIC_SPACE_MAX_DB || space > 0 {
+                return Err(ProtocolError::Invalid(format!(
+                    "Acoustic space must be 0..-{MR3_ACOUSTIC_SPACE_MAX_DB} dB"
+                )));
+            }
+            next.acoustic_space_step = (-space) as u8;
+        }
+        if let Some(dc) = desktop_control {
+            next.desktop_control = if dc { 1 } else { 0 };
+        }
+        Ok(next)
+    }
+
+    pub fn to_dto(self) -> Mr3CalibrationDto {
+        Mr3CalibrationDto {
+            low_cutoff_hz: self.low_cutoff_hz,
+            low_cutoff_min_hz: MR3_CUTOFF_MIN_HZ,
+            low_cutoff_max_hz: MR3_CUTOFF_MAX_HZ,
+            low_cutoff_step_hz: self.low_cutoff_step_hz(),
+            slope_db: self.slope_db(),
+            acoustic_space_db: self.acoustic_space_db(),
+            desktop_control: self.desktop_control == 1,
         }
     }
 }
@@ -672,6 +894,24 @@ impl EqBand {
         ])
     }
 
+    /// MR3 write record: [flag=0, band index, freq hi, freq lo, gain code].
+    pub fn to_mr3_bytes(&self) -> Result<[u8; 5], ProtocolError> {
+        if self.index > 8 {
+            return Err(ProtocolError::Invalid(format!(
+                "MR3 band index must be 0..8, got {}",
+                self.index
+            )));
+        }
+        let gain_code = self.gain_code.clamp(MIN_EQ_GAIN_CODE, MAX_EQ_GAIN_CODE);
+        Ok([
+            0x00,
+            self.index,
+            (self.freq >> 8) as u8,
+            (self.freq & 0xFF) as u8,
+            gain_code,
+        ])
+    }
+
     pub fn from_m60_bytes(data: &[u8]) -> Result<Self, ProtocolError> {
         if data.len() != 6 {
             return Err(ProtocolError::Invalid(format!(
@@ -767,9 +1007,10 @@ pub struct PairingRecord {
 }
 
 pub fn default_custom_eq_bands(model: SpeakerModel) -> Vec<EqBand> {
-    let freqs: &[u16] = match model {
-        SpeakerModel::M60 => &DEFAULT_BAND_FREQS,
-        SpeakerModel::M90 => &M90_DEFAULT_BAND_FREQS,
+    let freqs: &[u16] = if model.uses_nine_band_eq() {
+        &M90_DEFAULT_BAND_FREQS
+    } else {
+        &DEFAULT_BAND_FREQS
     };
     freqs
         .iter()
@@ -1051,6 +1292,22 @@ pub fn cmd_query_eq_preset() -> Vec<u8> {
 pub fn cmd_set_eq_preset_code(code: u8) -> Vec<u8> {
     build_frame(opcode::SET_EQ_PRESET, &[code], HEADER_HOST_REQUEST, HEADER_MAGIC).unwrap()
 }
+/// Build an MR3 `0xC4` EQ mode write carrying all 6 Acoustic Tuning calibration bytes.
+pub fn cmd_set_mr3_eq_preset(
+    preset: Mr3EqPreset,
+    calibration: &[u8],
+) -> Result<Vec<u8>, ProtocolError> {
+    if calibration.len() != MR3_CALIBRATION_LEN {
+        return Err(ProtocolError::Invalid(format!(
+            "MR3 EQ mode writes need {MR3_CALIBRATION_LEN} calibration bytes, got {}",
+            calibration.len()
+        )));
+    }
+    let mut payload = Vec::with_capacity(1 + MR3_CALIBRATION_LEN);
+    payload.push(preset as u8);
+    payload.extend_from_slice(calibration);
+    build_frame(opcode::SET_EQ_PRESET, &payload, HEADER_HOST_REQUEST, HEADER_MAGIC)
+}
 pub fn cmd_query_custom_eq() -> Vec<u8> {
     cmd_query(opcode::QUERY_CUSTOM_EQ)
 }
@@ -1062,6 +1319,10 @@ pub fn cmd_set_custom_eq_band(band: &EqBand, model: SpeakerModel) -> Result<Vec<
         }
         SpeakerModel::M90 => {
             let b = band.to_m90_bytes()?;
+            build_frame(opcode::SET_CUSTOM_EQ_BAND, &b, HEADER_HOST_REQUEST, HEADER_MAGIC)
+        }
+        SpeakerModel::Mr3 => {
+            let b = band.to_mr3_bytes()?;
             build_frame(opcode::SET_CUSTOM_EQ_BAND, &b, HEADER_HOST_REQUEST, HEADER_MAGIC)
         }
     }
@@ -1329,13 +1590,13 @@ pub fn decode_input_label(payload: &[u8], model: SpeakerModel) -> Result<&'stati
     if payload.len() >= 2 && payload[0] == M90_INPUT_GROUP {
         return Ok(M90InputSource::from_u8(payload[1])?.label());
     }
-    if payload.len() >= 2 && payload[0] == M60_INPUT_GROUP {
+    if payload.len() >= 2 && (payload[0] == M60_INPUT_GROUP || payload[0] == MR3_INPUT_GROUP) {
         return Ok(InputSource::from_u8(payload[1])?.label());
     }
     if payload.len() == 1 {
         return match model {
             SpeakerModel::M90 => Ok(M90InputSource::from_u8(payload[0])?.label()),
-            SpeakerModel::M60 => Ok(InputSource::from_u8(payload[0])?.label()),
+            SpeakerModel::M60 | SpeakerModel::Mr3 => Ok(InputSource::from_u8(payload[0])?.label()),
         };
     }
     Err(ProtocolError::Invalid(format!(
@@ -1361,6 +1622,7 @@ pub fn decode_eq_preset_label(payload: &[u8], model: SpeakerModel) -> Result<&'s
     match model {
         SpeakerModel::M90 => Ok(M90EqPreset::from_u8(payload[0])?.label()),
         SpeakerModel::M60 => Ok(EqPreset::from_u8(payload[0])?.label()),
+        SpeakerModel::Mr3 => Ok(Mr3EqPreset::from_u8(payload[0])?.label()),
     }
 }
 
@@ -1373,6 +1635,20 @@ pub fn decode_custom_eq(payload: &[u8]) -> Result<CustomEqState, ProtocolError> 
     }
     let fmt = payload[0];
     let band_count = payload[1] as usize;
+    if fmt == MR3_CUSTOM_EQ_FORMAT && payload.len() >= 3 + band_count * 4 {
+        // MR3: [format=0x0C, count, flag] + count x [index, freq hi, freq lo, gain code]
+        let mut bands = Vec::with_capacity(band_count);
+        for i in 0..band_count {
+            let off = 3 + i * 4;
+            bands.push(EqBand::from_m90_bytes(&payload[off..off + 4])?);
+        }
+        return Ok(CustomEqState {
+            format_byte: fmt,
+            bands,
+            timestamp: None,
+            name: String::new(),
+        });
+    }
     let is_m90 = fmt == 0x10
         || (band_count == 9
             && payload.len() >= 2 + band_count * 4
@@ -1848,5 +2124,110 @@ mod tests {
         assert_eq!(frames[0].direction, HEADER_SETTER_ALT_ACK);
         assert_eq!(frames[1].magic, HEADER_MAGIC_ED);
         assert_eq!(decode_sub_out(&frames[1].payload).unwrap(), SubOutLevel::Medium);
+    }
+
+    #[test]
+    fn mr3_captured_replies_and_calibration() {
+        assert_eq!(SpeakerModel::from_str("MR3").unwrap(), SpeakerModel::Mr3);
+        assert_eq!(
+            SpeakerModel::from_str("Edifier MR3").unwrap(),
+            SpeakerModel::Mr3
+        );
+        assert_eq!(SpeakerModel::Mr3.max_volume(), 30);
+        assert!(SpeakerModel::Mr3.uses_nine_band_eq());
+
+        assert_eq!(
+            decode_name(&parse_frame(&hx("BB EC C9 00 0B 45 44 49 46 49 45 52 20 4D 52 33 65")).unwrap().payload),
+            "EDIFIER MR3"
+        );
+        assert_eq!(
+            decode_classic_mac(&parse_frame(&hx("BB EC C8 00 06 A4 77 58 30 12 34 5E")).unwrap().payload),
+            "A4:77:58:30:12:34"
+        );
+        assert_eq!(
+            decode_volume(&parse_frame(&hx("BB EC 66 00 02 1E 0E 3B")).unwrap().payload).unwrap(),
+            (30, 14)
+        );
+        assert_eq!(
+            decode_input_label(&parse_frame(&hx("BB EC 61 00 02 04 01 0F")).unwrap().payload, SpeakerModel::Mr3).unwrap(),
+            "bluetooth"
+        );
+        assert!(
+            decode_prompt_tone(&parse_frame(&hx("BB EC 86 00 02 02 01 32")).unwrap().payload).unwrap()
+        );
+
+        let caps = decode_capabilities(
+            &parse_frame(&hx("BB EC D8 00 1A 00 00 01 05 01 01 01 00 00 00 01 01 0A 1E 01 00 00 20 00 02 04 20 00 10 00 04 27")).unwrap().payload
+        );
+        assert!(caps.a2dp_disconnect);
+        assert!(caps.power_off);
+        assert!(!caps.timed_power_off);
+        assert!(!caps.multipoint);
+        assert!(!caps.smart_light);
+        assert!(!caps.pairing_record);
+        assert!(!caps.power_saving);
+        assert!(!caps.channel_setting);
+        assert!(!caps.power_on_volume_memory);
+        assert!(!caps.sub_out);
+
+        assert_eq!(
+            parse_frame(&cmd_set_input_code(InputSource::Bluetooth as u8, SpeakerModel::Mr3)).unwrap().payload[0],
+            0x04
+        );
+
+        let eq = decode_custom_eq(
+            &parse_frame(&hx("BB EC 43 00 27 0C 09 00 00 00 3E 0C 01 00 7D 06 02 00 FA 06 03 01 F4 06 04 03 E8 06 05 07 D0 06 06 0F A0 06 07 1F 40 06 08 3E 80 06 BE")).unwrap().payload
+        ).unwrap();
+        assert_eq!(
+            eq.bands.iter().map(|b| b.freq).collect::<Vec<_>>(),
+            vec![62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+        );
+        assert_eq!(
+            eq.bands.iter().map(|b| b.gain_db).collect::<Vec<_>>(),
+            vec![3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+
+        let b0 = EqBand::from_db(0, 62, 3.0, DEFAULT_Q_RAW, 0);
+        assert_eq!(
+            parse_frame(&cmd_set_custom_eq_band(&b0, SpeakerModel::Mr3).unwrap()).unwrap().payload,
+            hx("00 00 00 3E 0C")
+        );
+
+        let cal_bytes = hx("01 00 23 03 00 00");
+        let mode_payload = parse_frame(&cmd_set_mr3_eq_preset(Mr3EqPreset::Custom, &cal_bytes).unwrap()).unwrap().payload;
+        assert_eq!(mode_payload, hx("02 01 00 23 03 00 00"));
+        assert_eq!(decode_eq_preset_label(&mode_payload, SpeakerModel::Mr3).unwrap(), "custom");
+        assert!(cmd_set_mr3_eq_preset(Mr3EqPreset::Monitor, &[]).is_err());
+
+        let base = Mr3Calibration::from_bytes(&cal_bytes).unwrap();
+        assert_eq!(
+            base.to_dto(),
+            Mr3CalibrationDto {
+                low_cutoff_hz: 35,
+                low_cutoff_min_hz: 20,
+                low_cutoff_max_hz: 100,
+                low_cutoff_step_hz: 5,
+                slope_db: 24,
+                acoustic_space_db: 0,
+                desktop_control: false,
+            }
+        );
+        assert_eq!(
+            base.updated(Some(50), Some(12), Some(-2), Some(true), false).unwrap().to_bytes(),
+            [0x01, 0x00, 0x32, 0x01, 0x02, 0x01]
+        );
+        assert_eq!(
+            base.updated(None, None, None, None, true).unwrap().to_bytes(),
+            [0x01, 0x01, 0x23, 0x03, 0x00, 0x00]
+        );
+        assert!(base.updated(Some(22), None, None, None, false).is_err());
+        assert!(base.updated(None, Some(7), None, None, false).is_err());
+        assert!(base.updated(None, None, Some(1), None, false).is_err());
+
+        let odd = Mr3Calibration::from_bytes(&hx("01 01 00 03 00 00")).unwrap();
+        assert_eq!(
+            odd.updated(None, None, None, None, false).unwrap().to_bytes(),
+            [0x01, 0x00, 0x14, 0x03, 0x00, 0x00]
+        );
     }
 }

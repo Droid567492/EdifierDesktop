@@ -1,11 +1,12 @@
-//! In-memory Edifier M60 / M90 BLE device simulator for Demo Mode & tests.
+//! In-memory Edifier M60 / M90 / MR3 BLE device simulator for Demo Mode & tests.
 
 use crate::protocol::{
     build_frame, db_to_gain_code, default_custom_eq_bands, opcode, parse_frame, CustomEqState,
-    EqBand, EqPreset, InputSource, LdacMode, M90EqPreset, M90InputSource, PairedBtDevice,
-    SmartLightSensitivity, SmartLightTimer, SpeakerModel, SubOutLevel, DEFAULT_Q_RAW,
-    HEADER_MAGIC, HEADER_MAGIC_ED, HEADER_SETTER_ALT_ACK, HEADER_SPEAKER_REPLY, M60_INPUT_GROUP,
-    M60_MAX_VOLUME, M90_INPUT_GROUP, M90_MAX_VOLUME, MAX_DEVICE_NAME_BYTES,
+    EqBand, EqPreset, InputSource, LdacMode, M90EqPreset, M90InputSource, Mr3EqPreset,
+    PairedBtDevice, SmartLightSensitivity, SmartLightTimer, SpeakerModel, SubOutLevel,
+    DEFAULT_Q_RAW, HEADER_MAGIC, HEADER_MAGIC_ED, HEADER_SETTER_ALT_ACK, HEADER_SPEAKER_REPLY,
+    M60_INPUT_GROUP, M60_MAX_VOLUME, M90_INPUT_GROUP, M90_MAX_VOLUME, MAX_DEVICE_NAME_BYTES,
+    MR3_CALIBRATION_LEN, MR3_CUSTOM_EQ_FORMAT, MR3_INPUT_GROUP, MR3_MAX_VOLUME,
 };
 
 const M60_CAPABILITIES: [u8; 22] = [
@@ -18,6 +19,27 @@ const M90_CAPABILITIES: [u8; 29] = [
     0x00, 0x20, 0x00, 0x03, 0x84, 0x20, 0x41, 0x91, 0x00, 0x00, 0x20, 0x00, 0x10,
 ];
 
+/// Captured from a real Edifier MR3 (firmware 1.0.7).
+const MR3_CAPABILITIES: [u8; 26] = [
+    0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x01, 0x0A, 0x1E, 0x01, 0x00,
+    0x00, 0x20, 0x00, 0x02, 0x04, 0x20, 0x00, 0x10, 0x00, 0x04,
+];
+
+/// Default room-compensation bytes observed on real MR3: [group, flag, 35 Hz, 24 dB/oct, 0 dB, off].
+pub const MR3_DEFAULT_CALIBRATION: [u8; MR3_CALIBRATION_LEN] = [0x01, 0x00, 0x23, 0x03, 0x00, 0x00];
+
+const MR3_SILENT_OPCODES: [u8; 9] = [
+    opcode::QUERY_LDAC,
+    opcode::QUERY_CODEC_M90,
+    opcode::QUERY_SMART_LIGHT,
+    opcode::QUERY_MULTIPOINT,
+    opcode::QUERY_POWER_SAVE,
+    opcode::QUERY_TIMED_OFF,
+    opcode::QUERY_CHANNEL,
+    opcode::QUERY_POWER_ON_VOLUME,
+    opcode::QUERY_PAIRING_RECORD,
+];
+
 pub struct SimulatedEdifierDevice {
     pub model: SpeakerModel,
     pub name: String,
@@ -28,6 +50,7 @@ pub struct SimulatedEdifierDevice {
     pub input_code: u8,
     pub volume: u8,
     pub eq_preset_code: u8,
+    pub eq_calibration: [u8; MR3_CALIBRATION_LEN],
     pub custom_eq: CustomEqState,
     pub ldac_mode: LdacMode,
     pub prompt_tone: bool,
@@ -51,6 +74,50 @@ impl SimulatedEdifierDevice {
     pub fn new(model: SpeakerModel) -> Self {
         let now = chrono::Utc::now().timestamp() as u32;
         match model {
+            SpeakerModel::Mr3 => Self {
+                model,
+                name: "EDIFIER MR3".into(),
+                firmware: [1, 0, 7],
+                classic_mac: [0xA4, 0x77, 0x58, 0x30, 0x12, 0x34],
+                input_group: MR3_INPUT_GROUP,
+                max_volume: MR3_MAX_VOLUME,
+                input_code: InputSource::Bluetooth as u8,
+                volume: 12,
+                eq_preset_code: Mr3EqPreset::Custom as u8,
+                eq_calibration: MR3_DEFAULT_CALIBRATION,
+                custom_eq: CustomEqState {
+                    format_byte: MR3_CUSTOM_EQ_FORMAT,
+                    bands: vec![
+                        EqBand::new(0, 62, db_to_gain_code(1.0), DEFAULT_Q_RAW, 0),
+                        EqBand::new(1, 125, db_to_gain_code(0.5), DEFAULT_Q_RAW, 0),
+                        EqBand::new(2, 250, db_to_gain_code(0.0), DEFAULT_Q_RAW, 0),
+                        EqBand::new(3, 500, db_to_gain_code(0.0), DEFAULT_Q_RAW, 0),
+                        EqBand::new(4, 1000, db_to_gain_code(0.0), DEFAULT_Q_RAW, 0),
+                        EqBand::new(5, 2000, db_to_gain_code(0.0), DEFAULT_Q_RAW, 0),
+                        EqBand::new(6, 4000, db_to_gain_code(0.5), DEFAULT_Q_RAW, 0),
+                        EqBand::new(7, 8000, db_to_gain_code(1.0), DEFAULT_Q_RAW, 0),
+                        EqBand::new(8, 16000, db_to_gain_code(0.5), DEFAULT_Q_RAW, 0),
+                    ],
+                    timestamp: None,
+                    name: String::new(),
+                },
+                ldac_mode: LdacMode::Disabled,
+                prompt_tone: true,
+                light_timer: SmartLightTimer::Sec10,
+                light_sensitivity: SmartLightSensitivity::General,
+                sub_out_level: SubOutLevel::Medium,
+                multipoint: false,
+                power_save: false,
+                timed_off_minutes: 0,
+                powered_off: false,
+                a2dp_state: 0x0D,
+                audio_decoding: 0x00,
+                channel_master: "right".into(),
+                power_on_volume: "range".into(),
+                paired_devices_max: 0,
+                paired_devices_connected: 0,
+                paired_devices: Vec::new(),
+            },
             SpeakerModel::M90 => Self {
                 model,
                 name: "EDIFIER M90".into(),
@@ -61,6 +128,7 @@ impl SimulatedEdifierDevice {
                 input_code: M90InputSource::Usb as u8,
                 volume: 18,
                 eq_preset_code: M90EqPreset::Monitor as u8,
+                eq_calibration: [0u8; MR3_CALIBRATION_LEN],
                 custom_eq: CustomEqState {
                     format_byte: 0x10,
                     bands: vec![
@@ -113,6 +181,7 @@ impl SimulatedEdifierDevice {
                 input_code: InputSource::Usb as u8,
                 volume: 8,
                 eq_preset_code: EqPreset::Monitor as u8,
+                eq_calibration: [0u8; MR3_CALIBRATION_LEN],
                 custom_eq: CustomEqState {
                     format_byte: 0x03,
                     bands: vec![
@@ -154,6 +223,9 @@ impl SimulatedEdifierDevice {
         let p = &req.payload;
 
         if req.magic == HEADER_MAGIC_ED {
+            if self.model != SpeakerModel::M90 {
+                return vec![];
+            }
             return match op {
                 opcode::QUERY_SUB_OUT => vec![build_frame(
                     op,
@@ -180,6 +252,10 @@ impl SimulatedEdifierDevice {
             };
         }
 
+        if self.model == SpeakerModel::Mr3 && MR3_SILENT_OPCODES.contains(&op) {
+            return vec![];
+        }
+
         let reply = |bytes: &[u8]| {
             vec![build_frame(op, bytes, HEADER_SPEAKER_REPLY, HEADER_MAGIC).unwrap()]
         };
@@ -190,6 +266,7 @@ impl SimulatedEdifierDevice {
         match op {
             opcode::QUERY_CAPABILITIES => match self.model {
                 SpeakerModel::M90 => reply(&M90_CAPABILITIES),
+                SpeakerModel::Mr3 => reply(&MR3_CAPABILITIES),
                 SpeakerModel::M60 => reply(&M60_CAPABILITIES),
             },
             opcode::QUERY_NAME => reply(self.name.as_bytes()),
@@ -233,9 +310,30 @@ impl SimulatedEdifierDevice {
                 }
             }
             opcode::MEDIA_PLAYBACK => vec![],
-            opcode::QUERY_EQ_PRESET => reply(&[self.eq_preset_code]),
+            opcode::QUERY_EQ_PRESET => {
+                if self.model == SpeakerModel::Mr3 {
+                    let mut payload = Vec::with_capacity(1 + MR3_CALIBRATION_LEN);
+                    payload.push(self.eq_preset_code);
+                    payload.extend_from_slice(&self.eq_calibration);
+                    reply(&payload)
+                } else {
+                    reply(&[self.eq_preset_code])
+                }
+            }
             opcode::SET_EQ_PRESET => {
-                if let Some(&code) = p.first() {
+                if self.model == SpeakerModel::Mr3 {
+                    if let Some(&code) = p.first() {
+                        self.eq_preset_code = code;
+                        // Like the real MR3, omitting the 6 calibration bytes zeroes them.
+                        let mut cal = [0u8; MR3_CALIBRATION_LEN];
+                        let copy_len = (p.len() - 1).min(MR3_CALIBRATION_LEN);
+                        cal[..copy_len].copy_from_slice(&p[1..1 + copy_len]);
+                        if cal[1] == 1 {
+                            cal[1..4].copy_from_slice(&MR3_DEFAULT_CALIBRATION[1..4]);
+                        }
+                        self.eq_calibration = cal;
+                    }
+                } else if let Some(&code) = p.first() {
                     self.eq_preset_code = code;
                 }
                 reply(&[0x01])
@@ -248,8 +346,11 @@ impl SimulatedEdifierDevice {
                     self.custom_eq.format_byte,
                     self.custom_eq.bands.len() as u8,
                 ];
+                if self.model == SpeakerModel::Mr3 {
+                    payload.push(0x00);
+                }
                 for band in &self.custom_eq.bands {
-                    if self.model == SpeakerModel::M90 {
+                    if self.model.uses_nine_band_eq() {
                         if let Ok(b) = band.to_m90_bytes() {
                             payload.extend_from_slice(&b);
                         }
@@ -257,16 +358,20 @@ impl SimulatedEdifierDevice {
                         payload.extend_from_slice(&b);
                     }
                 }
-                if let Some(ts) = self.custom_eq.timestamp {
-                    payload.extend_from_slice(&ts.to_le_bytes());
-                    if !self.custom_eq.name.is_empty() {
-                        payload.extend_from_slice(self.custom_eq.name.as_bytes());
+                if self.model != SpeakerModel::Mr3 {
+                    if let Some(ts) = self.custom_eq.timestamp {
+                        payload.extend_from_slice(&ts.to_le_bytes());
+                        if !self.custom_eq.name.is_empty() {
+                            payload.extend_from_slice(self.custom_eq.name.as_bytes());
+                        }
                     }
                 }
                 reply(&payload)
             }
             opcode::SET_CUSTOM_EQ_BAND => {
-                let parsed = if self.model == SpeakerModel::M90 && p.len() == 4 {
+                let parsed = if self.model == SpeakerModel::Mr3 && p.len() == 5 {
+                    EqBand::from_m90_bytes(&p[1..]).ok()
+                } else if self.model == SpeakerModel::M90 && p.len() == 4 {
                     EqBand::from_m90_bytes(p).ok()
                 } else if p.len() == 6 {
                     EqBand::from_m60_bytes(p).ok()
@@ -277,6 +382,14 @@ impl SimulatedEdifierDevice {
                     if self.model == SpeakerModel::M60 {
                         // M60 FW 2.4.1 reverts raw Q to 0x07 on 0x43 readback across all bands.
                         b.q_raw = 0x07;
+                    } else if self.model == SpeakerModel::Mr3 {
+                        b = EqBand::new(
+                            b.index,
+                            b.freq,
+                            b.gain_code.clamp(0x00, 0x0C),
+                            DEFAULT_Q_RAW,
+                            0x00,
+                        );
                     }
                     let idx = b.index as usize;
                     if idx < self.custom_eq.bands.len() {

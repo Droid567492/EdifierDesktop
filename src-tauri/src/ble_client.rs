@@ -1,4 +1,4 @@
-//! Async Edifier M60 / M90 BLE controller (real btleplug hardware + Demo Mode simulator).
+//! Async Edifier M60 / M90 / MR3 BLE controller (real btleplug hardware + Demo Mode simulator).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,20 +27,21 @@ use crate::protocol::{
     cmd_query_prompt_tone, cmd_query_smart_light, cmd_query_sub_out, cmd_query_timed_off,
     cmd_query_volume, cmd_set_channel, cmd_set_codec_m90, cmd_set_custom_eq_band,
     cmd_set_custom_eq_meta, cmd_set_eq_preset_code, cmd_set_input_code, cmd_set_ldac,
-    cmd_set_multipoint, cmd_set_name, cmd_set_power_on_volume, cmd_set_power_save,
-    cmd_set_prompt_tone, cmd_set_smart_light, cmd_set_sub_out, cmd_set_timed_off, cmd_set_volume,
-    compute_checksum, decode_a2dp_state, decode_audio_decoding, decode_capabilities,
-    decode_channel, decode_classic_mac, decode_codec_m90, decode_custom_eq,
+    cmd_set_mr3_eq_preset, cmd_set_multipoint, cmd_set_name, cmd_set_power_on_volume,
+    cmd_set_power_save, cmd_set_prompt_tone, cmd_set_smart_light, cmd_set_sub_out,
+    cmd_set_timed_off, cmd_set_volume, compute_checksum, decode_a2dp_state, decode_audio_decoding,
+    decode_capabilities, decode_channel, decode_classic_mac, decode_codec_m90, decode_custom_eq,
     decode_eq_preset_label, decode_firmware, decode_input_label, decode_ldac, decode_multipoint,
     decode_name, decode_paired_action_status, decode_pairing_record, decode_power_on_volume,
     decode_power_save, decode_prompt_tone, decode_smart_light, decode_sub_out, decode_timed_off,
     decode_volume, default_custom_eq_bands, describe_frame, extract_xor_key_from_mfr_data,
-    m60_adv_uuid, m60_service_uuid, m90_adv_uuid, m90_service_uuid, notify_char_uuid, opcode,
-    parse_frame, to_hex_upper, write_char_uuid, Capabilities, CustomEqState, EqBand, EqPreset,
-    Frame, FrameReassembler, InputSource, LdacMode, M90EqPreset, M90InputSource, PairedBtDevice,
+    m60_adv_uuid, m60_service_uuid, m90_adv_uuid, m90_service_uuid, mr3_adv_uuid,
+    mr3_service_uuid, notify_char_uuid, opcode, parse_frame, to_hex_upper, write_char_uuid,
+    Capabilities, CustomEqState, EqBand, EqPreset, Frame, FrameReassembler, InputSource, LdacMode,
+    M90EqPreset, M90InputSource, Mr3Calibration, Mr3CalibrationDto, Mr3EqPreset, PairedBtDevice,
     PlaybackAction, ProtocolError, SmartLightSensitivity, SmartLightTimer, SpeakerModel,
     SubOutLevel, EDIFIER_MFR_COMPANY_ID, HEADER_MAGIC_ED, M60_INPUT_GROUP, M60_MAX_VOLUME,
-    M90_INPUT_GROUP,
+    M90_INPUT_GROUP, MR3_CALIBRATION_LEN, MR3_INPUT_GROUP,
 };
 use crate::simulator::SimulatedEdifierDevice;
 
@@ -266,6 +267,7 @@ pub struct SpeakerState {
     pub max_volume: u8,
     pub eq_preset: String,
     pub custom_eq: CustomEqState,
+    pub eq_calibration: Option<Mr3CalibrationDto>,
     pub ldac_mode: String,
     pub prompt_tone: bool,
     pub smart_light_timer: String,
@@ -305,6 +307,7 @@ impl Default for SpeakerState {
             max_volume: M60_MAX_VOLUME,
             eq_preset: "music".into(),
             custom_eq: CustomEqState::default(),
+            eq_calibration: None,
             ldac_mode: "disabled".into(),
             prompt_tone: true,
             smart_light_timer: "10s".into(),
@@ -642,8 +645,10 @@ impl BleController {
 
         let m60_adv = m60_adv_uuid();
         let m90_adv = m90_adv_uuid();
+        let mr3_adv = mr3_adv_uuid();
         let m60_svc = m60_service_uuid();
         let m90_svc = m90_service_uuid();
+        let mr3_svc = mr3_service_uuid();
 
         let mut by_addr: HashMap<String, (ScannedDevice, bool)> = HashMap::new();
         for p in peripherals {
@@ -674,16 +679,21 @@ impl BleController {
             let low_name = name.to_ascii_lowercase();
             let is_m90 =
                 low_name.contains("m90") || uuids.contains(&m90_adv) || uuids.contains(&m90_svc);
+            let is_mr3 =
+                low_name.contains("mr3") || uuids.contains(&mr3_adv) || uuids.contains(&mr3_svc);
             let is_m60 =
                 low_name.contains("m60") || uuids.contains(&m60_adv) || uuids.contains(&m60_svc);
             let has_ble_service = Self::is_edifier_ble_candidate(props.as_ref());
-            let is_edifier = low_name.contains("edifier") || is_m60 || is_m90 || has_ble_service;
+            let is_edifier =
+                low_name.contains("edifier") || is_m60 || is_m90 || is_mr3 || has_ble_service;
 
             if !show_all && !is_edifier {
                 continue;
             }
             let model = if is_m90 {
                 Some("m90".into())
+            } else if is_mr3 {
+                Some("mr3".into())
             } else if is_m60 {
                 Some("m60".into())
             } else {
@@ -694,6 +704,8 @@ impl BleController {
                 name
             } else if is_m90 {
                 "EDIFIER M90".into()
+            } else if is_mr3 {
+                "EDIFIER MR3".into()
             } else if is_m60 {
                 "EDIFIER M60".into()
             } else if is_edifier {
@@ -755,6 +767,8 @@ impl BleController {
                 if Self::is_generic_ble_name(&dev.name) {
                     if dev.model.as_deref() == Some("m90") {
                         dev.name = "EDIFIER M90".into();
+                    } else if dev.model.as_deref() == Some("mr3") {
+                        dev.name = "EDIFIER MR3".into();
                     } else if dev.model.as_deref() == Some("m60") {
                         dev.name = "EDIFIER M60".into();
                     } else if dev.is_edifier {
@@ -821,6 +835,8 @@ impl BleController {
                 let low = classic.name.to_ascii_lowercase();
                 let c_model = if low.contains("m90") {
                     Some("m90".to_string())
+                } else if low.contains("mr3") {
+                    Some("mr3".to_string())
                 } else if low.contains("m60") {
                     Some("m60".to_string())
                 } else {
@@ -880,15 +896,11 @@ impl BleController {
                     demo_mode: true,
                     model: m.as_str().into(),
                     address: Some(format!("DEMO:{}:00:00:01", m.as_str().to_ascii_uppercase())),
-                    device_name: format!("EDIFIER {}", m.as_str().to_ascii_uppercase()),
+                    device_name: m.default_device_name().into(),
                     max_volume: m.max_volume(),
-                    eq_preset: if m == SpeakerModel::M90 {
-                        "classic".into()
-                    } else {
-                        "music".into()
-                    },
+                    eq_preset: m.default_eq_preset_label().into(),
                     custom_eq: CustomEqState {
-                        format_byte: if m == SpeakerModel::M90 { 0x10 } else { 0x03 },
+                        format_byte: m.custom_eq_format_byte(),
                         bands: default_custom_eq_bands(m),
                         timestamp: None,
                         name: String::new(),
@@ -918,12 +930,21 @@ impl BleController {
         };
         let m60_adv = m60_adv_uuid();
         let m90_adv = m90_adv_uuid();
+        let mr3_adv = mr3_adv_uuid();
         let m60_svc = m60_service_uuid();
         let m90_svc = m90_service_uuid();
+        let mr3_svc = mr3_service_uuid();
         if pr
             .services
             .iter()
-            .any(|u| *u == m60_adv || *u == m90_adv || *u == m60_svc || *u == m90_svc)
+            .any(|u| {
+                *u == m60_adv
+                    || *u == m90_adv
+                    || *u == mr3_adv
+                    || *u == m60_svc
+                    || *u == m90_svc
+                    || *u == mr3_svc
+            })
         {
             return true;
         }
@@ -942,11 +963,18 @@ impl BleController {
         };
         let m60_adv = m60_adv_uuid();
         let m90_adv = m90_adv_uuid();
+        let mr3_adv = mr3_adv_uuid();
         let m60_svc = m60_service_uuid();
         let m90_svc = m90_service_uuid();
+        let mr3_svc = mr3_service_uuid();
         let mut score = 0u32;
         if pr.services.iter().any(|u| {
-            *u == m60_adv || *u == m90_adv || *u == m60_svc || *u == m90_svc
+            *u == m60_adv
+                || *u == m90_adv
+                || *u == mr3_adv
+                || *u == m60_svc
+                || *u == m90_svc
+                || *u == mr3_svc
         }) {
             score += 100;
         }
@@ -1433,6 +1461,7 @@ function run(argv) {
         attempts: usize,
     ) -> (Option<(Service, SpeakerModel)>, Option<String>, Vec<String>) {
         let m90_svc = m90_service_uuid();
+        let mr3_svc = mr3_service_uuid();
         let m60_svc = m60_service_uuid();
         let mut found_service = None;
         let mut last_discover_err: Option<String> = None;
@@ -1446,6 +1475,10 @@ function run(argv) {
                         .iter()
                         .map(|s| s.uuid.to_string().to_ascii_lowercase())
                         .collect();
+                    if let Some(s) = services.iter().find(|s| s.uuid == mr3_svc) {
+                        found_service = Some((s.clone(), SpeakerModel::Mr3));
+                        break;
+                    }
                     if let Some(s) = services.iter().find(|s| s.uuid == m90_svc) {
                         found_service = Some((s.clone(), SpeakerModel::M90));
                         break;
@@ -1677,7 +1710,7 @@ function run(argv) {
                     format!("services: {}", last_seen_uuids.join(", "))
                 };
                 return Err(format!(
-                    "Connected to device ({seen_desc}), but neither Edifier M60 (4809f601-...) nor Edifier M90 (48094503-...) GATT service was exposed. Ensure you selected the BLE device (not a Classic-only audio entry), close the EDIFIER ConneX phone app (only 1 BLE connection is allowed), or wake the speaker by playing audio."
+                    "Connected to device ({seen_desc}), but none of the Edifier M60 (4809f601-...), M90 (48094503-...) or MR3 (4809f301-...) GATT services was exposed. Ensure you selected the BLE device (not a Classic-only audio entry), close the EDIFIER ConneX phone app (only 1 BLE connection is allowed), or wake the speaker by playing audio."
                 ));
             };
 
@@ -1747,22 +1780,11 @@ function run(argv) {
                 st.demo_mode = false;
                 st.model = detected_model.as_str().into();
                 st.max_volume = detected_model.max_volume();
-                st.device_name = if detected_model == SpeakerModel::M90 {
-                    "EDIFIER M90".into()
-                } else {
-                    "EDIFIER M60".into()
-                };
-                st.eq_preset = if detected_model == SpeakerModel::M90 {
-                    "classic".into()
-                } else {
-                    "music".into()
-                };
+                st.device_name = detected_model.default_device_name().into();
+                st.eq_preset = detected_model.default_eq_preset_label().into();
+                st.eq_calibration = None;
                 st.custom_eq = CustomEqState {
-                    format_byte: if detected_model == SpeakerModel::M90 {
-                        0x10
-                    } else {
-                        0x03
-                    },
+                    format_byte: detected_model.custom_eq_format_byte(),
                     bands: default_custom_eq_bands(detected_model),
                     timestamp: None,
                     name: String::new(),
@@ -2164,7 +2186,10 @@ function run(argv) {
                 state.capabilities = Some(decode_capabilities(p));
             }
             opcode::QUERY_INPUT | opcode::SET_INPUT
-                if p.len() >= 2 && (p[0] == M60_INPUT_GROUP || p[0] == M90_INPUT_GROUP) =>
+                if p.len() >= 2
+                    && (p[0] == M60_INPUT_GROUP
+                        || p[0] == M90_INPUT_GROUP
+                        || p[0] == MR3_INPUT_GROUP) =>
             {
                 if let Ok(label) = decode_input_label(p, model) {
                     state.input_source = label.into();
@@ -2183,6 +2208,11 @@ function run(argv) {
             opcode::QUERY_EQ_PRESET if !p.is_empty() => {
                 if let Ok(label) = decode_eq_preset_label(p, model) {
                     state.eq_preset = label.into();
+                }
+                if model == SpeakerModel::Mr3 && p.len() >= 1 + MR3_CALIBRATION_LEN {
+                    if let Ok(cal) = Mr3Calibration::from_bytes(&p[1..1 + MR3_CALIBRATION_LEN]) {
+                        state.eq_calibration = Some(cal.to_dto());
+                    }
                 }
             }
             opcode::SET_EQ_PRESET if unsolicited && p.len() == 1 => {
@@ -2440,7 +2470,7 @@ function run(argv) {
                 cmd_query_power_on_volume(),
                 cmd_query_pairing_record(),
             ]);
-        } else {
+        } else if model == SpeakerModel::M60 {
             queries.extend([cmd_query_ldac(), cmd_query_smart_light()]);
         }
 
@@ -2449,7 +2479,7 @@ function run(argv) {
                 log::warn!("Query failed ({}): {}", to_hex_upper(&q), e);
             }
         }
-        if model != SpeakerModel::M90 {
+        if model == SpeakerModel::M60 {
             let caps = self.state.lock().unwrap().capabilities.clone();
             if let Some(c) = caps {
                 let mut extra = Vec::new();
@@ -2502,7 +2532,7 @@ function run(argv) {
                         cmd_query_power_save(),
                         cmd_query_timed_off(),
                     ]);
-                } else {
+                } else if model == SpeakerModel::M60 {
                     queries.push(cmd_query_smart_light());
                 }
             }
@@ -2550,6 +2580,12 @@ function run(argv) {
     pub async fn set_input(self: &Arc<Self>, source: &str) -> Result<SpeakerState, String> {
         let model = self.current_model();
         let (code, label) = match model {
+            SpeakerModel::Mr3 => {
+                return Err(
+                    "Input switching is not supported on Edifier MR3 yet: only Bluetooth is verified."
+                        .into(),
+                );
+            }
             SpeakerModel::M90 => {
                 let s = M90InputSource::from_str(source).map_err(|e| e.to_string())?;
                 (s as u8, s.label())
@@ -2625,25 +2661,110 @@ function run(argv) {
         Ok(self.snapshot())
     }
 
+    /// Ask the MR3 for its EQ mode byte and 6 Acoustic Tuning bytes right now (never stale).
+    async fn read_mr3_eq(&self) -> Result<(u8, [u8; MR3_CALIBRATION_LEN]), String> {
+        let reply = self
+            .send_frame(&cmd_query_eq_preset(), true, 4.0, true)
+            .await?;
+        let Some(frame) = reply else {
+            return Err(
+                "Could not read the MR3's EQ mode and calibration, so nothing was written.".into(),
+            );
+        };
+        if frame.payload.len() != 1 + MR3_CALIBRATION_LEN {
+            return Err(
+                "Could not read the MR3's EQ mode and calibration, so nothing was written.".into(),
+            );
+        }
+        let mut cal = [0u8; MR3_CALIBRATION_LEN];
+        cal.copy_from_slice(&frame.payload[1..1 + MR3_CALIBRATION_LEN]);
+        Ok((frame.payload[0], cal))
+    }
+
+    async fn mr3_calibration_for_write(&self) -> Result<[u8; MR3_CALIBRATION_LEN], String> {
+        let (_mode, raw_cal) = self.read_mr3_eq().await?;
+        // Echo the speaker's own values, never a leftover reset flag or 0 Hz cutoff.
+        let cleaned = Mr3Calibration::from_bytes(&raw_cal)
+            .and_then(|c| c.updated(None, None, None, None, false))
+            .map_err(|e| e.to_string())?;
+        Ok(cleaned.to_bytes())
+    }
+
+    fn refuse_on_mr3(&self, feature: &str) -> Result<(), String> {
+        if self.current_model() == SpeakerModel::Mr3 {
+            return Err(format!("{feature} is not available on Edifier MR3."));
+        }
+        Ok(())
+    }
+
     pub async fn set_eq_preset(&self, preset: &str) -> Result<SpeakerState, String> {
         let model = self.current_model();
-        let (code, label, is_custom) = match model {
+        let (label, is_custom, frame) = match model {
+            SpeakerModel::Mr3 => {
+                let p = Mr3EqPreset::from_str(preset).map_err(|e| e.to_string())?;
+                let cal = self.mr3_calibration_for_write().await?;
+                let f = cmd_set_mr3_eq_preset(p, &cal).map_err(|e| e.to_string())?;
+                (p.label(), p == Mr3EqPreset::Custom, f)
+            }
             SpeakerModel::M90 => {
                 let p = M90EqPreset::from_str(preset).map_err(|e| e.to_string())?;
-                (p as u8, p.label(), p == M90EqPreset::Custom)
+                (
+                    p.label(),
+                    p == M90EqPreset::Custom,
+                    cmd_set_eq_preset_code(p as u8),
+                )
             }
             SpeakerModel::M60 => {
                 let p = EqPreset::from_str(preset).map_err(|e| e.to_string())?;
-                (p as u8, p.label(), p == EqPreset::Customized)
+                (
+                    p.label(),
+                    p == EqPreset::Customized,
+                    cmd_set_eq_preset_code(p as u8),
+                )
             }
         };
-        self.send_frame(&cmd_set_eq_preset_code(code), true, 4.0, true)
-            .await?;
+        self.send_frame(&frame, true, 4.0, true).await?;
         self.state.lock().unwrap().eq_preset = label.into();
         let _ = self.send_frame(&cmd_query_eq_preset(), true, 4.0, true).await;
         if is_custom {
             let _ = self.send_frame(&cmd_query_custom_eq(), true, 4.0, true).await;
         }
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    /// MR3 Acoustic Tuning: re-send the current EQ mode together with updated room-compensation bytes.
+    pub async fn set_eq_calibration(
+        &self,
+        low_cutoff_hz: Option<i32>,
+        slope_db: Option<i32>,
+        acoustic_space_db: Option<i32>,
+        desktop_control: Option<bool>,
+        reset_low_cutoff: bool,
+    ) -> Result<SpeakerState, String> {
+        if self.current_model() != SpeakerModel::Mr3 {
+            return Err("Acoustic tuning is only available on Edifier MR3.".into());
+        }
+        let (mode_byte, raw_cal) = self.read_mr3_eq().await?;
+        let mode = Mr3EqPreset::from_u8(mode_byte).map_err(|_| {
+            format!(
+                "The speaker reports EQ mode {mode_byte}, which this app doesn't know, so Acoustic Tuning was left unchanged."
+            )
+        })?;
+        let updated = Mr3Calibration::from_bytes(&raw_cal)
+            .and_then(|c| {
+                c.updated(
+                    low_cutoff_hz,
+                    slope_db,
+                    acoustic_space_db,
+                    desktop_control,
+                    reset_low_cutoff,
+                )
+            })
+            .map_err(|e| e.to_string())?;
+        let frame = cmd_set_mr3_eq_preset(mode, &updated.to_bytes()).map_err(|e| e.to_string())?;
+        self.send_frame(&frame, true, 4.0, true).await?;
+        let _ = self.send_frame(&cmd_query_eq_preset(), true, 4.0, true).await;
         self.emit_state();
         Ok(self.snapshot())
     }
@@ -2656,13 +2777,21 @@ function run(argv) {
                 st.eq_preset.clone(),
             )
         };
-        let (code, target_label) = match model {
-            SpeakerModel::M90 => (M90EqPreset::Custom as u8, M90EqPreset::Custom.label()),
-            SpeakerModel::M60 => (EqPreset::Customized as u8, EqPreset::Customized.label()),
+        let target_label = match model {
+            SpeakerModel::Mr3 => Mr3EqPreset::Custom.label(),
+            SpeakerModel::M90 => M90EqPreset::Custom.label(),
+            SpeakerModel::M60 => EqPreset::Customized.label(),
         };
         if cur_preset != target_label {
-            self.send_frame(&cmd_set_eq_preset_code(code), true, 4.0, true)
-                .await?;
+            let frame = match model {
+                SpeakerModel::Mr3 => {
+                    let cal = self.mr3_calibration_for_write().await?;
+                    cmd_set_mr3_eq_preset(Mr3EqPreset::Custom, &cal).map_err(|e| e.to_string())?
+                }
+                SpeakerModel::M90 => cmd_set_eq_preset_code(M90EqPreset::Custom as u8),
+                SpeakerModel::M60 => cmd_set_eq_preset_code(EqPreset::Customized as u8),
+            };
+            self.send_frame(&frame, true, 4.0, true).await?;
             self.state.lock().unwrap().eq_preset = target_label.into();
         }
         Ok(())
@@ -2676,7 +2805,7 @@ function run(argv) {
         q_raw: Option<u8>,
     ) -> Result<SpeakerState, String> {
         let model = self.current_model();
-        let max_idx: u8 = if model == SpeakerModel::M90 { 8 } else { 5 };
+        let max_idx: u8 = if model.uses_nine_band_eq() { 8 } else { 5 };
         if index > max_idx {
             return Err(format!(
                 "{} custom EQ supports band indices 0..{max_idx}",
@@ -2685,6 +2814,11 @@ function run(argv) {
         }
 
         self.ensure_customized_preset().await?;
+        let effective_freq = if model == SpeakerModel::Mr3 {
+            None
+        } else {
+            freq
+        };
 
         let updated = {
             let mut st = self.state.lock().unwrap();
@@ -2694,7 +2828,7 @@ function run(argv) {
             let cur = &st.custom_eq.bands[index as usize];
             EqBand::from_db(
                 index,
-                freq.unwrap_or(cur.freq),
+                effective_freq.unwrap_or(cur.freq),
                 gain_db,
                 q_raw.unwrap_or(cur.q_raw),
                 cur.filter_raw,
@@ -2704,7 +2838,7 @@ function run(argv) {
         let frame = cmd_set_custom_eq_band(&updated, model).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         self.state.lock().unwrap().custom_eq.bands[index as usize] = updated;
-        if freq.is_some() || q_raw.is_some() {
+        if effective_freq.is_some() || q_raw.is_some() {
             // Re-read 0x43 so hardware-enforced defaults (e.g. M60 FW 2.4.1 resetting q_raw to 0x07) reflect accurately.
             let _ = self.send_frame(&cmd_query_custom_eq(), true, 4.0, true).await;
         }
@@ -2718,7 +2852,7 @@ function run(argv) {
         name: Option<String>,
     ) -> Result<SpeakerState, String> {
         let model = self.current_model();
-        let max_idx: u8 = if model == SpeakerModel::M90 { 8 } else { 5 };
+        let max_idx: u8 = if model.uses_nine_band_eq() { 8 } else { 5 };
         self.ensure_customized_preset().await?;
 
         {
@@ -2735,9 +2869,14 @@ function run(argv) {
             let updated = {
                 let st = self.state.lock().unwrap();
                 let cur = &st.custom_eq.bands[item.index as usize];
+                let band_freq = if model == SpeakerModel::Mr3 {
+                    cur.freq
+                } else {
+                    item.freq.unwrap_or(cur.freq)
+                };
                 EqBand::from_db(
                     item.index,
-                    item.freq.unwrap_or(cur.freq),
+                    band_freq,
                     item.gain_db,
                     item.q_raw.unwrap_or(cur.q_raw),
                     cur.filter_raw,
@@ -2748,11 +2887,14 @@ function run(argv) {
             self.state.lock().unwrap().custom_eq.bands[item.index as usize] = updated;
         }
 
-        if let Some(ref eq_name) = name {
-            let ts = Utc::now().timestamp().max(0) as u32;
-            let meta = cmd_set_custom_eq_meta(eq_name, ts);
-            self.send_frame(&meta, true, 4.0, true).await?;
-            self.state.lock().unwrap().custom_eq.name = eq_name.clone();
+        // The MR3's 0x43 reply carries no profile name, so skip the 0x47 write.
+        if model != SpeakerModel::Mr3 {
+            if let Some(ref eq_name) = name {
+                let ts = Utc::now().timestamp().max(0) as u32;
+                let meta = cmd_set_custom_eq_meta(eq_name, ts);
+                self.send_frame(&meta, true, 4.0, true).await?;
+                self.state.lock().unwrap().custom_eq.name = eq_name.clone();
+            }
         }
 
         let _ = self.send_frame(&cmd_query_custom_eq(), true, 4.0, true).await;
@@ -2761,6 +2903,7 @@ function run(argv) {
     }
 
     pub async fn set_smart_light(&self, timer: &str, sensitivity: &str) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("Smart Touch Light")?;
         if self.current_model() == SpeakerModel::M90 {
             return Err("Smart Touch Light settings apply only to Edifier M60.".into());
         }
@@ -2786,6 +2929,7 @@ function run(argv) {
     }
 
     pub async fn set_ldac(&self, mode: &str) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("LDAC")?;
         let m = LdacMode::from_str(mode).map_err(|e| e.to_string())?;
         let model = self.current_model();
         self.state.lock().unwrap().ldac_mode = m.label().into();
@@ -2879,28 +3023,33 @@ function run(argv) {
     }
 
     pub async fn power_off_device(&self) -> Result<SpeakerState, String> {
-        if self.current_model() != SpeakerModel::M90 {
-            return Err("Remote BLE shutdown (0xCE) is only supported on Edifier M90.".into());
+        let model = self.current_model();
+        if !matches!(model, SpeakerModel::M90 | SpeakerModel::Mr3) {
+            return Err(
+                "Remote BLE shutdown (0xCE) is only supported on Edifier M90 and MR3.".into(),
+            );
         }
+        let label = model.as_str().to_ascii_uppercase();
         let _ = self
             .send_frame(&cmd_power_off_device(), false, 4.0, true)
             .await;
         if self.state.lock().unwrap().demo_mode {
-            self.state.lock().unwrap().notice = Some(
-                "Sent M90 shutdown command (0xCE) to emulator. On real hardware, the speaker powers off immediately."
-                    .into(),
-            );
+            self.state.lock().unwrap().notice = Some(format!(
+                "Sent {label} shutdown command (0xCE) to emulator. On real hardware, the speaker powers off immediately."
+            ));
             self.emit_state();
             return Ok(self.snapshot());
         }
         let mut st = self.disconnect().await;
-        st.notice = Some("Sent shutdown command (0xCE) to Edifier M90.".into());
+        st.notice = Some(format!("Sent shutdown command (0xCE) to Edifier {label}."));
         self.state.lock().unwrap().notice = st.notice.clone();
         self.emit_state();
         Ok(st)
     }
 
     pub async fn rename_device(&self, name: &str) -> Result<SpeakerState, String> {
+        // The MR3 reports a set-name type with unknown length limit.
+        self.refuse_on_mr3("Renaming")?;
         let frame = cmd_set_name(name).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         let _ = self.send_frame(&cmd_query_name(), true, 4.0, true).await;
@@ -2932,6 +3081,7 @@ function run(argv) {
     }
 
     pub async fn set_channel_master(&self, side: &str) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("Channel master selection")?;
         let frame = cmd_set_channel(side).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         let _ = self.send_frame(&cmd_query_channel(), true, 4.0, true).await;
@@ -2940,6 +3090,7 @@ function run(argv) {
     }
 
     pub async fn set_power_on_volume(&self, mode: &str) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("Power-on volume")?;
         let frame = cmd_set_power_on_volume(mode).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         let _ = self
@@ -2950,6 +3101,7 @@ function run(argv) {
     }
 
     pub async fn refresh_paired_devices(&self) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("The Bluetooth pairing list")?;
         self.send_frame(&cmd_query_pairing_record(), true, 4.0, true)
             .await?;
         self.emit_state();
@@ -2957,6 +3109,7 @@ function run(argv) {
     }
 
     pub async fn connect_paired_device(&self, mac: &str) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("The Bluetooth pairing list")?;
         let frame = cmd_connect_paired_device(mac).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         let _ = self
@@ -2967,6 +3120,7 @@ function run(argv) {
     }
 
     pub async fn disconnect_paired_device(&self, mac: &str) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("The Bluetooth pairing list")?;
         let frame = cmd_disconnect_paired_device(mac).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         let _ = self
@@ -2977,6 +3131,7 @@ function run(argv) {
     }
 
     pub async fn forget_paired_device(&self, mac: &str) -> Result<SpeakerState, String> {
+        self.refuse_on_mr3("The Bluetooth pairing list")?;
         let frame = cmd_forget_paired_device(mac).map_err(|e| e.to_string())?;
         self.send_frame(&frame, true, 4.0, true).await?;
         let _ = self
@@ -3116,5 +3271,90 @@ mod tests {
         let _ = ctrl.set_demo_mode(true, "m60").await.unwrap();
         assert!(ctrl.set_sub_out("low").await.is_err());
         assert!(ctrl.set_multipoint(true).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn demo_mr3_controls_calibration_and_safety_guards() {
+        let ctrl = BleController::new();
+        let st = ctrl.set_demo_mode(true, "mr3").await.unwrap();
+        assert_eq!(st.model, "mr3");
+        assert_eq!(st.device_name, "EDIFIER MR3");
+        assert_eq!(st.max_volume, 30);
+        assert_eq!(st.eq_preset, "custom");
+        assert_eq!(st.custom_eq.bands.len(), 9);
+        assert_eq!(st.eq_calibration.as_ref().unwrap().low_cutoff_hz, 35);
+        assert_eq!(st.eq_calibration.as_ref().unwrap().slope_db, 24);
+        assert!(st.capabilities.as_ref().unwrap().power_off);
+        assert!(st.capabilities.as_ref().unwrap().a2dp_disconnect);
+        assert!(!st.capabilities.as_ref().unwrap().smart_light);
+        assert_eq!(st.ldac_mode, "disabled");
+        assert!(st.paired_devices.is_empty());
+
+        // Switching EQ modes echoes calibration bytes intact.
+        {
+            let mut guard = ctrl.sim.lock().unwrap();
+            guard.as_mut().unwrap().eq_calibration = [0x01, 0x00, 0x28, 0x02, 0x03, 0x01];
+        }
+        for mode in ["monitor", "music", "custom"] {
+            let st = ctrl.set_eq_preset(mode).await.unwrap();
+            assert_eq!(st.eq_preset, mode);
+            let sim_cal = ctrl.sim.lock().unwrap().as_ref().unwrap().eq_calibration;
+            assert_eq!(sim_cal, [0x01, 0x00, 0x28, 0x02, 0x03, 0x01]);
+        }
+
+        // Acoustic tuning updates only requested fields and supports reset.
+        let st = ctrl
+            .set_eq_calibration(Some(60), None, None, Some(true), false)
+            .await
+            .unwrap();
+        assert_eq!(st.eq_calibration.as_ref().unwrap().low_cutoff_hz, 60);
+        assert_eq!(st.eq_calibration.as_ref().unwrap().slope_db, 18);
+        assert!(st.eq_calibration.as_ref().unwrap().desktop_control);
+        let st = ctrl
+            .set_eq_calibration(None, None, None, None, true)
+            .await
+            .unwrap();
+        assert_eq!(st.eq_calibration.as_ref().unwrap().low_cutoff_hz, 35);
+        assert_eq!(st.eq_calibration.as_ref().unwrap().slope_db, 24);
+
+        // Invalid calibration values and unknown EQ mode byte are refused.
+        assert!(ctrl.set_eq_calibration(Some(22), None, None, None, false).await.is_err());
+        {
+            let mut guard = ctrl.sim.lock().unwrap();
+            guard.as_mut().unwrap().eq_preset_code = 3;
+        }
+        assert!(ctrl.set_eq_calibration(None, Some(6), None, None, false).await.is_err());
+        assert_eq!(ctrl.sim.lock().unwrap().as_ref().unwrap().eq_preset_code, 3);
+        let st = ctrl.set_eq_preset("music").await.unwrap();
+        assert_eq!(st.eq_preset, "music");
+
+        // Fixed centres on MR3 custom EQ.
+        let st = ctrl.set_custom_eq_band(8, -3.0, Some(999), None).await.unwrap();
+        assert_eq!(st.custom_eq.bands[8].freq, 16000);
+        assert!((st.custom_eq.bands[8].gain_db - (-3.0)).abs() < 0.01);
+
+        // Unsupported MR3 commands are refused.
+        assert!(ctrl.set_input("usb").await.is_err());
+        assert!(ctrl.set_smart_light("10s", "general").await.is_err());
+        assert!(ctrl.set_ldac("96khz").await.is_err());
+        assert!(ctrl.set_sub_out("high").await.is_err());
+        assert!(ctrl.set_multipoint(true).await.is_err());
+        assert!(ctrl.set_power_save(true).await.is_err());
+        assert!(ctrl.set_timed_off(30).await.is_err());
+        assert!(ctrl.set_channel_master("left").await.is_err());
+        assert!(ctrl.set_power_on_volume("restore").await.is_err());
+        assert!(ctrl.refresh_paired_devices().await.is_err());
+        assert!(ctrl.connect_paired_device("AA:BB:CC:DD:EE:FF").await.is_err());
+        assert!(ctrl.disconnect_paired_device("AA:BB:CC:DD:EE:FF").await.is_err());
+        assert!(ctrl.forget_paired_device("AA:BB:CC:DD:EE:FF").await.is_err());
+        assert!(ctrl.rename_device("Desk").await.is_err());
+
+        // Supported MR3 extras.
+        let st = ctrl.set_prompt_tone(false).await.unwrap();
+        assert!(!st.prompt_tone);
+        let st = ctrl.disconnect_bt_audio().await.unwrap();
+        assert_eq!(st.a2dp_state, "closed");
+        let st = ctrl.power_off_device().await.unwrap();
+        assert!(st.notice.unwrap().contains("MR3"));
     }
 }

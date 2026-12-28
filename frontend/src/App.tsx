@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { AlertTriangle, Download, ExternalLink, Info, Search } from 'lucide-react'
 import { api } from './api'
 import { AlertBanner } from './components/AlertBanner'
+import { CalibrationCard } from './components/CalibrationCard'
 import { DeviceModal } from './components/DeviceModal'
 import { DiagnosticsDrawer } from './components/DiagnosticsDrawer'
 import { EqualizerCard } from './components/EqualizerCard'
@@ -35,7 +36,7 @@ const INITIAL_BLE: BleState = {
   demo_mode: false,
   model: 'm60',
   address: null,
-  device_name: 'EDIFIER M60 / M90',
+  device_name: 'EDIFIER M60 / M90 / MR3',
   firmware: null,
   classic_mac: null,
   capabilities: null,
@@ -57,6 +58,7 @@ const INITIAL_BLE: BleState = {
     timestamp: null,
     name: '',
   },
+  eq_calibration: null,
   ldac_mode: 'disabled',
   prompt_tone: true,
   smart_light_timer: '10s',
@@ -451,7 +453,7 @@ export default function App() {
         >
           <div style={{ minWidth: 0, flex: '1 1 240px' }}>
             <div style={{ fontWeight: 700, fontSize: 15 }}>
-              Ready to connect your Edifier M60 or M90
+              Ready to connect your Edifier M60, M90 or MR3
             </div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
               Connect over Bluetooth LE to control volume, inputs, 6/9-band EQ, LDAC,
@@ -557,6 +559,18 @@ export default function App() {
             })
           }
         />
+
+        {ble.model === 'mr3' && (
+          <CalibrationCard
+            ble={ble}
+            onChange={(change) =>
+              void runAction(async () => {
+                const res = await api.setEqCalibration(change)
+                setBle(res.ble_state)
+              })
+            }
+          />
+        )}
 
         <SettingsCard
           ble={ble}
@@ -721,7 +735,7 @@ export default function App() {
           </a>
         </span>
         <span>
-          Unofficial Edifier M60 / M90 controller • Built using AI assistance • Provided as-is
+          Unofficial Edifier M60 / M90 / MR3 controller • Built using AI assistance • Provided as-is
         </span>
       </footer>
     </div>

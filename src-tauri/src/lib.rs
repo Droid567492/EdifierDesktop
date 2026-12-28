@@ -315,6 +315,29 @@ async fn set_eq_preset(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn set_eq_calibration(
+    ctx: State<'_, Arc<AppContext>>,
+    low_cutoff_hz: Option<i32>,
+    slope_db: Option<i32>,
+    acoustic_space_db: Option<i32>,
+    desktop_control: Option<bool>,
+    reset_low_cutoff: Option<bool>,
+) -> Result<BleResponse, String> {
+    Ok(BleResponse {
+        ble_state: ctx
+            .ble
+            .set_eq_calibration(
+                low_cutoff_hz,
+                slope_db,
+                acoustic_space_db,
+                desktop_control,
+                reset_low_cutoff.unwrap_or(false),
+            )
+            .await?,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn set_custom_eq_band(
     ctx: State<'_, Arc<AppContext>>,
     index: u8,
@@ -869,6 +892,7 @@ pub fn run() {
             set_input,
             send_playback,
             set_eq_preset,
+            set_eq_calibration,
             set_custom_eq_band,
             apply_custom_eq_all,
             save_eq_profile,

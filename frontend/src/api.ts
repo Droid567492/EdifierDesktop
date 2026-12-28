@@ -54,6 +54,21 @@ export const api = {
   setEqPreset: (preset: EqPreset) =>
     callCommand<{ ble_state: BleState }>('set_eq_preset', { preset }),
 
+  setEqCalibration: (change: {
+    low_cutoff_hz?: number
+    slope_db?: number
+    acoustic_space_db?: number
+    desktop_control?: boolean
+    reset_low_cutoff?: boolean
+  }) =>
+    callCommand<{ ble_state: BleState }>('set_eq_calibration', {
+      low_cutoff_hz: change.low_cutoff_hz ?? null,
+      slope_db: change.slope_db ?? null,
+      acoustic_space_db: change.acoustic_space_db ?? null,
+      desktop_control: change.desktop_control ?? null,
+      reset_low_cutoff: change.reset_low_cutoff ?? false,
+    }),
+
   setCustomEqBand: (
     index: number,
     gain_db: number,
