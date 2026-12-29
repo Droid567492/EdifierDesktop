@@ -705,6 +705,7 @@ export default function App() {
         lastAddress={settings.last_device_address}
         lastName={settings.last_device_name}
         dismissedAlerts={dismissedForever}
+        usb={usb}
         onDontShowAgain={dontShowAgain}
         onClose={() => setShowConnectModal(false)}
         onConnect={async (addr) => {
