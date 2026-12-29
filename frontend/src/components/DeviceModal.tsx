@@ -87,6 +87,13 @@ export function DeviceModal({
 
   if (!open) return null
 
+  const isM60UsbActive =
+    Boolean(usb && (usb.connected || usb.usb_hardware_present)) &&
+    ((usb?.usb_vid_pid ?? '').toUpperCase().includes('A094') ||
+      (usb?.device_name ?? '').toUpperCase().includes('M60') ||
+      (usb?.usb_pnp_name ?? '').toUpperCase().includes('M60') ||
+      (lastName ?? '').toUpperCase().includes('M60'))
+
   const handleConnect = async (addr: string) => {
     setConnectingAddr(addr)
     setError(null)
@@ -94,7 +101,12 @@ export function DeviceModal({
       await onConnect(addr)
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Connection failed')
+      const rawMsg = err instanceof Error ? err.message : 'Connection failed'
+      const m60UsbHint =
+        isM60UsbActive && !rawMsg.toLowerCase().includes('already in progress')
+          ? ' Hint: Your M60 appears to be on USB-C. On M60 FW 2.4.1, after a power cycle in USB-C mode the Bluetooth radio stays asleep until you briefly tap Bluetooth on the speaker — connect once, then switch back to USB-C (BLE control will stay connected).'
+          : ''
+      setError(`${rawMsg}${m60UsbHint}`)
     } finally {
       setConnectingAddr(null)
     }
@@ -233,6 +245,13 @@ export function DeviceModal({
             <div style={{ padding: 18, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
               No matching BLE peripherals found. Enable &quot;Show unnamed / all BLE
               devices&quot; or enter the speaker address manually below.
+              {isM60UsbActive && (
+                <div style={{ marginTop: 8, color: 'var(--text-secondary)' }}>
+                  Your M60 appears to be on USB-C. On M60 FW 2.4.1, after a power cycle
+                  in USB-C mode the Bluetooth radio stays asleep until you briefly tap
+                  Bluetooth on the speaker.
+                </div>
+              )}
             </div>
           )}
 

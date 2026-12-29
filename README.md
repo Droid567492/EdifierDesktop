@@ -141,8 +141,9 @@ The **MR3** has no USB audio path this app uses: audio streams over **classic Bl
 
 1. **Close the EDIFIER ConneX phone app**: M60, M90 and MR3 accept only **one active BLE connection at a time**.
 2. **Speaker not showing up when idle**: On some firmware versions (such as M60 `2.4.1` or M90 `2.5.1`), BLE advertising (`0000f600-...` / `00004503-...`) or GATT service exposure (`4809f601-...` / `48094503-...`) can sleep while idle. Wake the speaker by playing audio or toggling Bluetooth/power, then rescan.
-3. **Changing LDAC drops Bluetooth**: Writing LDAC (`0x49` on M60, `0x92` on M90) can drop Classic BT and BLE momentarily; on M60 it may also reset smart-light sensitivity to `High`.
-4. **M60 FW `2.4.1` custom EQ (`0x44` / `0x43`) behavior**: Per acoustic & BLE testing reported in [`kralonur/edifier-speakers-ble#1`](https://github.com/kralonur/edifier-speakers-ble/issues/1), M60 FW `2.4.1` reverts custom raw `Q` values back to `0x07` (`7`) on `0x43` hardware readback, and custom center frequencies are stored in BLE memory with unverified acoustic DSP effect. Band gain sliders work normally.
+3. **M60 cold boot on USB-C (FW `2.4.1`)**: After a power cycle while already on USB-C, the M60's Bluetooth radio stays dormant (neither BLE nor Classic BT will accept connections from PC or Android). Briefly tap **Bluetooth** on the speaker's touch panel so Edifier Desktop can connect, then switch back to **USB-C** — BLE control remains active while USB-C audio plays.
+4. **Changing LDAC drops Bluetooth**: Writing LDAC (`0x49` on M60, `0x92` on M90) can drop Classic BT and BLE momentarily; on M60 it may also reset smart-light sensitivity to `High`.
+5. **M60 FW `2.4.1` custom EQ (`0x44` / `0x43`) behavior**: Per acoustic & BLE testing reported in [`kralonur/edifier-speakers-ble#1`](https://github.com/kralonur/edifier-speakers-ble/issues/1), M60 FW `2.4.1` reverts custom raw `Q` values back to `0x07` (`7`) on `0x43` hardware readback, and custom center frequencies are stored in BLE memory with unverified acoustic DSP effect. Band gain sliders work normally.
 
 ### macOS Clean Reinstall & Bluetooth Cache Reset
 
