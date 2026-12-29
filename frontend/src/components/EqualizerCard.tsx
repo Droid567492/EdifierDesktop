@@ -58,12 +58,42 @@ export function EqualizerCard({
   const [profileName, setProfileName] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const debounceRefs = useRef<Record<number, number>>({})
+  const svgRef = useRef<SVGSVGElement | null>(null)
+  const [svgSize, setSvgSize] = useState({ width: 600, height: 108 })
 
   useEffect(() => {
     if (ble.custom_eq.bands.length >= 6) {
       setDraftBands(ble.custom_eq.bands)
     }
   }, [ble.custom_eq.bands])
+
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return
+
+    const updateSize = (w: number, h: number) => {
+      if (w <= 0 || h <= 0) return
+      const nextWidth = Math.max(120, Math.round(w))
+      const nextHeight = Math.max(60, Math.round(h))
+      setSvgSize((prev) =>
+        prev.width === nextWidth && prev.height === nextHeight
+          ? prev
+          : { width: nextWidth, height: nextHeight },
+      )
+    }
+
+    const rect = svg.getBoundingClientRect()
+    updateSize(rect.width, rect.height)
+
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      updateSize(entry.contentRect.width, entry.contentRect.height)
+    })
+    observer.observe(svg)
+    return () => observer.disconnect()
+  }, [])
 
   const disabled = !ble.connected
   // M90 and MR3 share the same nine fixed bands (62 Hz - 16 kHz, +/-3 dB); only the M60 has six.
@@ -113,9 +143,8 @@ export function EqualizerCard({
     )
   }
 
-  // SVG frequency response curve coordinates (600 x 110)
-  const width = 600
-  const height = 108
+  // SVG frequency response curve coordinates matched 1:1 to rendered CSS pixels
+  const { width, height } = svgSize
   const padX = 34
   const padY = 14
   const points = draftBands.map((b, idx) => {
@@ -184,7 +213,12 @@ export function EqualizerCard({
 
       {/* Interactive Curve */}
       <div className="eq-curve-box">
-        <svg viewBox={`0 0 ${width} ${height}`} className="eq-curve-svg" preserveAspectRatio="none">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${width} ${height}`}
+          className="eq-curve-svg"
+          preserveAspectRatio="xMidYMid meet"
+        >
           <defs>
             <linearGradient id="eqFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="var(--accent-amber)" stopOpacity="0.34" />
@@ -208,7 +242,8 @@ export function EqualizerCard({
               />
               <text
                 x={8}
-                y={g.y + 3}
+                y={g.y}
+                dominantBaseline="central"
                 fill="var(--text-muted)"
                 fontSize="10"
                 fontFamily="JetBrains Mono, monospace"

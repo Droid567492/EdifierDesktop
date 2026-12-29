@@ -4,6 +4,9 @@ All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 D
 
 > For native Rust + Tauri v2 (`v2.x`) prereleases (including macOS Universal support), see the [`v2-tauri`](https://github.com/Droid567492/EdifierDesktop/tree/v2-tauri) branch and [Releases](https://github.com/Droid567492/EdifierDesktop/releases).
 
+## [v1.5.1] - 2026-12-29
+- **EQ Curve Rendering Fix (#6)**: Dynamically measures the EQ chart SVG viewport with `ResizeObserver` and maps SVG coordinates 1:1 to rendered CSS pixels (`preserveAspectRatio="xMidYMid meet"`), preventing dB labels, circular band markers, and stroke widths from stretching on wide or maximized windows across both 6-band and 9-band layouts.
+
 ## [v1.5.0] - 2026-12-28
 - **Edifier MR3 Support**: Auto-detects the MR3 over BLE (GATT service `4809f301-...`) with volume (`0–30`), Music / Monitor / Custom EQ modes, the 9-band custom EQ, a read-only input display, Prompt Tone, Disconnect BT Audio, Remote Shutdown, and a built-in **Demo Mode: MR3** emulator. The USB-C panel and status pill are hidden for it (the MR3 has no USB input).
 - **MR3 Acoustic Tuning**: New card for the speaker's room compensation: Low Cutoff (`20–100 Hz`, with Reset), Slope (`6–24 dB`/octave), Acoustic Space (`0` to `-4 dB`) and Desktop Control.
