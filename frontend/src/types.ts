@@ -139,6 +139,7 @@ export interface AppSettings {
   hotkey_sync_enabled: boolean
   lock_usb_volume_on_sync: boolean
   hotkey_active?: boolean
+  hotkey_mode?: string | null
   hotkey_error?: string | null
   autostart_enabled?: boolean
   autostart_error?: string | null

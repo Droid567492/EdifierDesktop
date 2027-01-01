@@ -93,6 +93,20 @@ pub fn is_edifier_usb_endpoint_props(
     matches_edifier_speaker_name(friendly)
 }
 
+pub fn is_edifier_usb_sink_name(sink: &str) -> bool {
+    let low = sink.trim().to_ascii_lowercase();
+    if low.contains("bluez") || low.contains("bluetooth") {
+        return false;
+    }
+    if !(low.contains("alsa_output.usb-") || low.contains("usb-")) {
+        return false;
+    }
+    (low.contains("edifier") && (low.contains("m60") || low.contains("m90")))
+        || low.contains("2d99")
+        || low.contains("bestechnic")
+        || low.contains("jieli")
+}
+
 pub fn parse_linux_pactl_sinks(output: &str) -> Option<String> {
     for line in output.lines() {
         let mut parts = line.split('\t');
@@ -101,18 +115,7 @@ pub fn parse_linux_pactl_sinks(output: &str) -> Option<String> {
             continue;
         };
         let sink = sink_raw.trim();
-        let low = sink.to_ascii_lowercase();
-        if low.contains("bluez") || low.contains("bluetooth") {
-            continue;
-        }
-        if !(low.contains("alsa_output.usb-") || low.contains("usb-")) {
-            continue;
-        }
-        if (low.contains("edifier") && (low.contains("m60") || low.contains("m90")))
-            || low.contains("2d99")
-            || low.contains("bestechnic")
-            || low.contains("jieli")
-        {
+        if is_edifier_usb_sink_name(sink) {
             return Some(sink.to_string());
         }
     }

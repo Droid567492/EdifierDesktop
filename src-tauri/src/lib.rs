@@ -33,6 +33,7 @@ pub struct EnrichedSettings {
     #[serde(flatten)]
     pub base: SettingsSnapshot,
     pub hotkey_active: bool,
+    pub hotkey_mode: Option<String>,
     pub hotkey_error: Option<String>,
     pub autostart_enabled: bool,
     pub autostart_error: Option<String>,
@@ -117,16 +118,17 @@ impl AppContext {
 
     pub fn enriched_settings(&self, autostart_error: Option<String>) -> EnrichedSettings {
         let base = self.store.get_settings();
-        let (hotkey_active, hotkey_error) = {
+        let (hotkey_active, hotkey_mode, hotkey_error) = {
             let guard = self.hotkeys.lock().unwrap();
             match guard.as_ref() {
-                Some(h) => (h.is_active(), h.last_error()),
-                None => (false, None),
+                Some(h) => (h.is_active(), h.active_mode(), h.last_error()),
+                None => (false, None, None),
             }
         };
         EnrichedSettings {
             base,
             hotkey_active,
+            hotkey_mode,
             hotkey_error,
             autostart_enabled: is_autostart_enabled(),
             autostart_error,
@@ -152,6 +154,10 @@ struct TauriHotkeySink {
 }
 
 impl HotkeySink for TauriHotkeySink {
+    fn is_connected(&self) -> bool {
+        self.ctx.ble.snapshot().connected
+    }
+
     fn on_step(&self, delta: i32) {
         let ctx = Arc::clone(&self.ctx);
         tauri::async_runtime::spawn(async move {
@@ -160,7 +166,13 @@ impl HotkeySink for TauriHotkeySink {
             }
             if ctx.ble.step_volume(delta).await.is_ok() {
                 let settings = ctx.store.get_settings();
-                if settings.lock_usb_volume_on_sync {
+                let uses_anchor = ctx
+                    .hotkeys
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|b| b.uses_pactl_anchor());
+                if settings.lock_usb_volume_on_sync && !uses_anchor {
                     let usb = ctx.usb.get_status(false).await;
                     if usb.connected && (usb.volume_percent != Some(100) || usb.muted == Some(true))
                     {
@@ -187,6 +199,21 @@ impl HotkeySink for TauriHotkeySink {
             } else {
                 let restore = (*ctx.saved_mute_restore_vol.lock().unwrap()).max(1);
                 let _ = ctx.ble.set_volume(restore as i32).await;
+            }
+            let settings = ctx.store.get_settings();
+            let uses_anchor = ctx
+                .hotkeys
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|b| b.uses_pactl_anchor());
+            if settings.lock_usb_volume_on_sync && !uses_anchor {
+                let usb = ctx.usb.get_status(false).await;
+                if usb.connected && usb.muted == Some(true) {
+                    let locked = ctx.usb.lock_bit_perfect().await;
+                    *ctx.last_usb_snapshot.lock().unwrap() = Some(locked.clone());
+                    ctx.emit_event("usb_state", &locked);
+                }
             }
         });
     }
@@ -522,6 +549,9 @@ async fn set_usb_volume(
     ctx: State<'_, Arc<AppContext>>,
     percent: i32,
 ) -> Result<UsbResponse, String> {
+    if let Some(bridge) = ctx.hotkeys.lock().unwrap().as_ref() {
+        bridge.suppress_for(Duration::from_millis(600));
+    }
     let usb_state = ctx.usb.set_volume(percent).await;
     *ctx.last_usb_snapshot.lock().unwrap() = Some(usb_state.clone());
     ctx.emit_event("usb_state", &usb_state);
@@ -533,6 +563,9 @@ async fn set_usb_mute(
     ctx: State<'_, Arc<AppContext>>,
     muted: bool,
 ) -> Result<UsbResponse, String> {
+    if let Some(bridge) = ctx.hotkeys.lock().unwrap().as_ref() {
+        bridge.suppress_for(Duration::from_millis(600));
+    }
     let usb_state = ctx.usb.set_muted(muted).await;
     *ctx.last_usb_snapshot.lock().unwrap() = Some(usb_state.clone());
     ctx.emit_event("usb_state", &usb_state);
@@ -541,6 +574,9 @@ async fn set_usb_mute(
 
 #[tauri::command(rename_all = "snake_case")]
 async fn lock_usb_bit_perfect(ctx: State<'_, Arc<AppContext>>) -> Result<UsbResponse, String> {
+    if let Some(bridge) = ctx.hotkeys.lock().unwrap().as_ref() {
+        bridge.suppress_for(Duration::from_millis(600));
+    }
     let usb_state = ctx.usb.lock_bit_perfect().await;
     *ctx.last_usb_snapshot.lock().unwrap() = Some(usb_state.clone());
     ctx.emit_event("usb_state", &usb_state);
@@ -772,8 +808,26 @@ pub fn run() {
             *ctx_setup.app_handle.lock().unwrap() = Some(handle.clone());
 
             let emit_handle = handle.clone();
+            let ctx_events = Arc::clone(&ctx_setup);
+            let prev_ble_connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
             ctx_setup.ble.set_event_sink(Arc::new(move |event_name, val| {
                 let _ = emit_handle.emit(event_name, val);
+                if event_name == "ble_state" {
+                    let now_connected = val
+                        .get("connected")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let was_connected = prev_ble_connected
+                        .swap(now_connected, std::sync::atomic::Ordering::Relaxed);
+                    if now_connected && !was_connected {
+                        let maybe_bridge = ctx_events.hotkeys.lock().unwrap().as_ref().cloned();
+                        if let Some(bridge) = maybe_bridge {
+                            if bridge.uses_pactl_anchor() {
+                                tauri::async_runtime::spawn_blocking(move || bridge.sync_anchor());
+                            }
+                        }
+                    }
+                }
             }));
             let startup_settings = ctx_setup.store.get_settings();
             ctx_setup
