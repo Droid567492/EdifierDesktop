@@ -2,6 +2,10 @@
 
 All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 Desktop Control**) are documented in this file.
 
+## [v2.0.0-beta.16] - 2027-01-01
+- **Linux Volume Key Binding**: Added two-tier Linux support for **Bind PC Volume Keys → Speaker Hardware Volume** — uses `evdev` (`/dev/input/event*`) on X11 & Wayland when the user has read access (e.g. `input` group), and automatically falls back with zero extra permissions to a PipeWire/PulseAudio `pactl subscribe` anchor (`95%`) on the Edifier USB-C sink (restoring `100%` when turned off, never touching non-Edifier sinks).
+- **M60 USB-C Cold-Boot Hint (#4)**: Added a targeted hint in the Connect modal when an M60 is active on USB-C and BLE scan/connect fails, plus README troubleshooting notes for M60 FW `2.4.1` cold-boot USB-C behavior.
+
 ## [v2.0.0-beta.15] - 2026-12-29
 - **Direct BLE Connect & Auto-Reconnect in USB-C Mode (#4)**: Manual Connect and startup auto-reconnect now connect directly to the speaker's BLE endpoint without requiring Classic Bluetooth audio (A2DP) first, keeping USB-C / AUX / Optical / HDMI inputs untouched. Classic Bluetooth wake is only used as a fallback if direct BLE fails on manual connect, Disconnect leaves system Bluetooth alone when A2DP is closed, and a connection mutex prevents overlapping connection attempts.
 - **EQ Curve Rendering Fix (#6)**: Dynamically measures the EQ chart SVG viewport with `ResizeObserver` and maps SVG coordinates 1:1 to rendered CSS pixels (`preserveAspectRatio="xMidYMid meet"`), preventing dB labels, circular band markers, and stroke widths from stretching on wide or maximized windows across both 6-band and 9-band layouts.
