@@ -811,7 +811,7 @@ pub fn run() {
             let ctx_events = Arc::clone(&ctx_setup);
             let prev_ble_connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
             ctx_setup.ble.set_event_sink(Arc::new(move |event_name, val| {
-                let _ = emit_handle.emit(event_name, val);
+                let _ = emit_handle.emit(event_name, &val);
                 if event_name == "ble_state" {
                     let now_connected = val
                         .get("connected")
