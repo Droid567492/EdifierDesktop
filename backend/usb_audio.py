@@ -249,6 +249,21 @@ def _get_endpoint_and_status_sync(include_pnp: bool = False) -> UsbAudioStatus:
     return status
 
 
+def is_edifier_usb_sink_name(sink_name: str) -> bool:
+    """Return True if a PipeWire/PulseAudio sink name matches an Edifier USB-C speaker."""
+    low = sink_name.strip().lower()
+    if "bluez" in low or "bluetooth" in low:
+        return False
+    if not ("alsa_output.usb-" in low or "usb-" in low):
+        return False
+    return (
+        ("edifier" in low and ("m60" in low or "m90" in low))
+        or "2d99" in low
+        or "bestechnic" in low
+        or "jieli" in low
+    )
+
+
 def parse_linux_pactl_sinks(output: str) -> str | None:
     """Return the pactl sink name for an Edifier M60 / M90 USB-C sink (never Bluetooth)."""
     for line in output.splitlines():
@@ -256,17 +271,7 @@ def parse_linux_pactl_sinks(output: str) -> str | None:
         if len(parts) < 2:
             continue
         sink_name = parts[1].strip()
-        low = sink_name.lower()
-        if "bluez" in low or "bluetooth" in low:
-            continue
-        if not ("alsa_output.usb-" in low or "usb-" in low):
-            continue
-        if (
-            ("edifier" in low and ("m60" in low or "m90" in low))
-            or "2d99" in low
-            or "bestechnic" in low
-            or "jieli" in low
-        ):
+        if is_edifier_usb_sink_name(sink_name):
             return sink_name
     return None
 

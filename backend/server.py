@@ -252,6 +252,7 @@ class AppContext:
     def enriched_settings(self) -> dict[str, Any]:
         settings = self.store.get_settings()
         settings["hotkey_active"] = bool(self.hotkeys and self.hotkeys.active)
+        settings["hotkey_mode"] = self.hotkeys.mode if self.hotkeys else None
         settings["hotkey_error"] = self.hotkeys.last_error if self.hotkeys else None
         settings["autostart_enabled"] = is_autostart_enabled()
         settings["autostart_error"] = None
@@ -275,7 +276,8 @@ class AppContext:
         try:
             await self.ble.step_volume(delta)
             settings = self.store.get_settings()
-            if settings.get("lock_usb_volume_on_sync"):
+            uses_anchor = bool(self.hotkeys and self.hotkeys.uses_pactl_anchor)
+            if settings.get("lock_usb_volume_on_sync") and not uses_anchor:
                 usb = await self.usb.get_status()
                 if usb.get("connected") and (
                     usb.get("volume_percent") != 100 or usb.get("muted")
@@ -296,6 +298,14 @@ class AppContext:
                 await self.ble.set_volume(0)
             else:
                 await self.ble.set_volume(max(1, self._saved_mute_restore_vol))
+            settings = self.store.get_settings()
+            uses_anchor = bool(self.hotkeys and self.hotkeys.uses_pactl_anchor)
+            if settings.get("lock_usb_volume_on_sync") and not uses_anchor:
+                usb = await self.usb.get_status()
+                if usb.get("connected") and usb.get("muted"):
+                    usb_new = await self.usb.lock_bit_perfect()
+                    self._last_usb_snapshot = usb_new
+                    await self.broadcast("usb_state", usb_new)
         except Exception as exc:
             logger.debug("Hotkey mute error: %s", exc)
 
@@ -313,8 +323,20 @@ def create_app(
     async def lifespan(app: FastAPI):
         loop = asyncio.get_running_loop()
 
+        prev_ble_connected = [False]
+
         async def on_ble_event(event_type: str, data: dict[str, Any]) -> None:
             await ctx.broadcast(event_type, data)
+            if event_type == "ble_state":
+                now_connected = bool(data.get("connected"))
+                if (
+                    now_connected
+                    and not prev_ble_connected[0]
+                    and ctx.hotkeys
+                    and ctx.hotkeys.uses_pactl_anchor
+                ):
+                    loop.run_in_executor(None, ctx.hotkeys.sync_anchor)
+                prev_ble_connected[0] = now_connected
 
         ctx.ble.add_listener(on_ble_event)
 
@@ -323,6 +345,7 @@ def create_app(
                 loop=loop,
                 on_step=ctx._hotkey_step,
                 on_toggle_mute=ctx._hotkey_toggle_mute,
+                is_connected=lambda: ctx.ble.state.connected,
             )
             if ctx.store.get_settings().get("hotkey_sync_enabled"):
                 ctx.hotkeys.start()
@@ -417,9 +440,7 @@ def create_app(
         try:
             state = await ctx.ble.connect(req.address)
             ctx.store.set_last_device(req.address, state.get("device_name"))
-            settings = ctx.store.get_settings()
-            settings["hotkey_active"] = bool(ctx.hotkeys and ctx.hotkeys.active)
-            settings["autostart_enabled"] = is_autostart_enabled()
+            settings = ctx.enriched_settings()
             await ctx.broadcast("settings", settings)
             return {"ble_state": state}
         except Exception as exc:
@@ -651,6 +672,8 @@ def create_app(
 
     @app.post("/api/usb/volume")
     async def set_usb_volume(req: UsbVolumeRequest) -> dict[str, Any]:
+        if ctx.hotkeys:
+            ctx.hotkeys.suppress_for(0.6)
         usb_state = await ctx.usb.set_volume(req.percent)
         ctx._last_usb_snapshot = usb_state
         await ctx.broadcast("usb_state", usb_state)
@@ -658,6 +681,8 @@ def create_app(
 
     @app.post("/api/usb/mute")
     async def set_usb_mute(req: UsbMuteRequest) -> dict[str, Any]:
+        if ctx.hotkeys:
+            ctx.hotkeys.suppress_for(0.6)
         usb_state = await ctx.usb.set_muted(req.muted)
         ctx._last_usb_snapshot = usb_state
         await ctx.broadcast("usb_state", usb_state)
@@ -665,6 +690,8 @@ def create_app(
 
     @app.post("/api/usb/bit-perfect")
     async def set_usb_bit_perfect() -> dict[str, Any]:
+        if ctx.hotkeys:
+            ctx.hotkeys.suppress_for(0.6)
         usb_state = await ctx.usb.lock_bit_perfect()
         ctx._last_usb_snapshot = usb_state
         await ctx.broadcast("usb_state", usb_state)
@@ -679,9 +706,11 @@ def create_app(
             else:
                 ctx.hotkeys.stop()
             settings["hotkey_active"] = ctx.hotkeys.active
+            settings["hotkey_mode"] = ctx.hotkeys.mode
             settings["hotkey_error"] = ctx.hotkeys.last_error
         else:
             settings["hotkey_active"] = False
+            settings["hotkey_mode"] = None
             settings["hotkey_error"] = "Hotkeys disabled in this runtime."
         settings["autostart_enabled"] = is_autostart_enabled()
         await ctx.broadcast("settings", settings)

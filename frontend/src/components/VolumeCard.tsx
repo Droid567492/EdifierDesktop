@@ -235,8 +235,21 @@ export function VolumeCard({
             <span>Bind PC Volume Keys → Speaker Hardware Volume</span>
           </label>
           {settings.hotkey_sync_enabled && (
-            <span className={`badge ${settings.hotkey_active ? 'ok' : ''}`}>
-              {settings.hotkey_active ? 'Hotkeys Active' : settings.hotkey_error || 'Inactive'}
+            <span
+              className={`badge ${settings.hotkey_active ? 'ok' : ''}`}
+              title={
+                settings.hotkey_active && settings.hotkey_mode === 'usb_sink'
+                  ? "Syncing via PipeWire/PulseAudio Edifier USB sink (95% anchor). For global keys on all inputs at 100% Bit-Perfect, add your user to the 'input' group and re-login."
+                  : undefined
+              }
+            >
+              {settings.hotkey_active
+                ? settings.hotkey_mode === 'evdev'
+                  ? 'Hotkeys Active (evdev)'
+                  : settings.hotkey_mode === 'usb_sink'
+                    ? 'Hotkeys Active (USB Audio)'
+                    : 'Hotkeys Active'
+                : settings.hotkey_error || 'Inactive'}
             </span>
           )}
         </div>

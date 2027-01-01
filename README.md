@@ -61,7 +61,7 @@ Because we don't physically own every speaker model, **if you are willing to hel
   - **Device Management**: Read firmware, Classic BT MAC, capabilities (`0xD8`), rename speaker (`0xCA`, max 35 UTF-8 bytes, M60 / M90), disconnect BT audio (`0xCD`, M60 / MR3), and three built-in emulators (**Demo Mode: M60** / **M90** / **MR3**)
 - **USB-C Audio Integration (Windows & Linux)**:
   - **Windows**: Automatically detects active `EDIFIER M60` / `EDIFIER M90` USB WASAPI endpoints (`VID 2D99`), controls Windows volume/mute, provides a **100% Bit-Perfect** lock, and offers opt-in global Volume Key sync (`RegisterHotKey`).
-  - **Linux**: Detects Edifier USB hardware (`VID 2d99`) via `/sys/bus/usb/devices` and controls the USB audio sink via `pactl` (PipeWire / PulseAudio).
+  - **Linux**: Detects Edifier USB hardware (`VID 2d99`) via `/sys/bus/usb/devices`, controls the USB audio sink via `pactl` (PipeWire / PulseAudio), and binds PC volume keys via `evdev` (when the user is in the `input` group) or automatic `pactl subscribe` Edifier USB sink sync (95% anchor) out of the box.
 - **Auto-Update & Repo Move Detection**:
   - **Check for Updates** is **ON by default** inside the **3-dot menu** (`⋮`) and checks GitHub Releases automatically on startup.
   - If an update is available, click **Update Now** to download and install it automatically.
