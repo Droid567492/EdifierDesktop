@@ -4,6 +4,10 @@ All notable end-user changes for **Edifier Desktop** (and legacy **Edifier M60 D
 
 > For native Rust + Tauri v2 (`v2.x`) prereleases (including macOS Universal support), see the [`v2-tauri`](https://github.com/Droid567492/EdifierDesktop/tree/v2-tauri) branch and [Releases](https://github.com/Droid567492/EdifierDesktop/releases).
 
+## [v1.5.2] - 2027-01-01
+- **Linux Volume Key Binding**: Added two-tier Linux support for **Bind PC Volume Keys → Speaker Hardware Volume** — uses `evdev` (`/dev/input/event*`) on X11 & Wayland when the user has read access (e.g. `input` group), and automatically falls back with zero extra permissions to a PipeWire/PulseAudio `pactl subscribe` anchor (`95%`) on the Edifier USB-C sink (restoring `100%` when turned off, never touching non-Edifier sinks).
+- **M60 USB-C Cold-Boot Hint (#4)**: Added a targeted hint in the Connect modal when an M60 is active on USB-C and BLE scan/connect fails, plus README troubleshooting notes for M60 FW `2.4.1` cold-boot USB-C behavior.
+
 ## [v1.5.1] - 2026-12-29
 - **EQ Curve Rendering Fix (#6)**: Dynamically measures the EQ chart SVG viewport with `ResizeObserver` and maps SVG coordinates 1:1 to rendered CSS pixels (`preserveAspectRatio="xMidYMid meet"`), preventing dB labels, circular band markers, and stroke widths from stretching on wide or maximized windows across both 6-band and 9-band layouts.
 
